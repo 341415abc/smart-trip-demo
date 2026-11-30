@@ -383,6 +383,10 @@
     .route-layer-key { width: 9px; height: 9px; border-radius: 50%; background: #398478; }
     .route-layer-key.camera-key { background: #1d5495; }
     .route-layer-key.rain-key { background: #a6570d; }
+    .live-map-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin: 0 12px 8px; color: #304e68; font-size: .8125rem; }
+    .live-map-legend span { display: flex; align-items: center; gap: 6px; }
+    .live-map-legend i { width: 24px; border-top: 5px solid #1766c5; border-radius: 3px; }
+    .live-map-legend .traffic-legend-line { border-top: 3px dashed #22905f; border-radius: 0; }
     .route-feed-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 7px; margin: 0 12px 12px; }
     .route-feed-summary details { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; background: #f8fcff; font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
     .route-feed-summary summary { color: var(--ink); font-weight: 750; }
@@ -489,12 +493,16 @@
               </div>
               <button class="btn" id="route-layer-refresh" type="button">更新沿途資料</button>
             </div>
+            <div class="live-map-legend" id="live-map-legend" role="group" aria-label="地圖圖例" hidden>
+              <span><i aria-hidden="true"></i>藍色實線 · 選取的路線</span>
+              <span><i class="traffic-legend-line" aria-hidden="true"></i>彩色短線 · 即時路況</span>
+            </div>
             <div id="live-map" role="region" aria-label="互動路線地圖"></div>
             <p id="live-map-status" class="live-feedback live-map-status" role="status" aria-live="polite"></p>
             <div class="route-feed-summary" id="route-feed-summary" hidden>
               <details id="route-traffic-details">
                 <summary id="route-traffic-status">即時路況</summary>
-                <p>依臺北市、國道與省道的官方回報比對行車方向。綠色為順暢，黃橘色為車流較多或壅塞，紅色為嚴重壅塞，藍色為規劃路線。</p>
+                <p>依臺北市、國道與省道的官方回報比對行車方向。綠色短線表示順暢，黃色表示車流較多，橘色表示壅塞，紅色及深紅色表示嚴重壅塞。</p>
                 <p id="route-traffic-info"></p>
                 <ul id="route-traffic-list" hidden></ul>
                 <p><a href="https://tdx.transportdata.tw/api-service/swagger/basic/7f07d940-91a4-495d-9465-1c9df89d709c" target="_blank" rel="noopener">交通部 TDX 路況</a></p>
@@ -2100,7 +2108,7 @@
         else if (!segments.length) setInfo('traffic', '沿途未有資料', `已查詢${checked}公開回報。${missing ? `${missing}來源目前無法查詢。` : '此路線尚無可比對的方向路段。'}`);
         else {
           const newest = segments.reduce((best, section) => Math.max(best, Date.parse(section.observedAt) || 0), 0);
-          setInfo('traffic', `${segments.length} 路段`, `最新量測 ${dateText(newest)}。${missing ? `${missing}來源未提供可用資料。` : '尚無觀測的路段以藍線表示。'}`);
+          setInfo('traffic', `${segments.length} 路段`, `最新量測 ${dateText(newest)}。${missing ? `${missing}來源未提供可用資料。` : '有路況觀測的路段會加上彩色短線。'}`);
         }
         return segments;
       }
@@ -2174,10 +2182,12 @@
           });
           listRows(kind, rows);
         } else if (kind === 'traffic') {
+          const stroke = { pane: 'routeLiveTraffic', dashArray: '9 7', lineCap: 'butt' };
           for (const item of items) {
             const [label, color] = item.level;
             const speed = Number.isFinite(item.speed) && item.speed >= 0 ? `時速 ${Math.round(item.speed)} 公里` : '';
-            L.polyline(item.paths, { pane: 'routeLiveTraffic', color, weight: 6, opacity: .95 }).addTo(layer)
+            L.polyline(item.paths, { ...stroke, color: '#fff', weight: 8, opacity: 1, interactive: false }).addTo(layer);
+            L.polyline(item.paths, { ...stroke, color, weight: 4, opacity: 1 }).addTo(layer)
               .bindPopup(() => popup(item.name, [`${label}${speed ? ` · ${speed}` : ''}`, `${item.source} · ${dateText(item.observedAt)}`]));
           }
         } else {
@@ -2268,6 +2278,7 @@
         corridor = path ? routeIndex(path) : null;
         backendOverlay = Boolean(route && plan);
         $('route-layer-toolbar').hidden = !path;
+        $('live-map-legend').hidden = !path;
         $('route-feed-summary').hidden = !path;
         $('route-layer-refresh').disabled = false;
         ++generation;
@@ -2634,8 +2645,9 @@
         const selected = routes[chosen];
         if (selected) {
           const blocked = selected.blocked || (floodDemoActive && chosen === 0);
-          L.polyline(selected.path, { color: '#fff', weight: 10, opacity: .9 }).addTo(mapLayers);
-          L.polyline(selected.path, { color: blocked ? '#b6303e' : '#1766c5', weight: 6, opacity: 1, dashArray: blocked ? '7 7' : null }).addTo(mapLayers);
+          const weight = blocked || floodDemoActive ? 6 : 12;
+          L.polyline(selected.path, { color: '#fff', weight: weight + 4, opacity: .9 }).addTo(mapLayers);
+          L.polyline(selected.path, { color: blocked ? '#b6303e' : '#1766c5', weight, opacity: 1, dashArray: blocked ? '7 7' : null }).addTo(mapLayers);
           selected.waypoints.forEach((snap, index) => {
             if (!(snap?.distance >= 80) || !destinations[index]) return;
             const place = destinations[index];
