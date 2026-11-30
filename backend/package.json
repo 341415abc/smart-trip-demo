@@ -1,0 +1,18 @@
+{
+  "name": "smart-trip-taipei-backend",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node dev.mjs",
+    "test": "node --test --test-isolation=none",
+    "worker:dev": "wrangler dev --local",
+    "worker:deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.3.8"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}

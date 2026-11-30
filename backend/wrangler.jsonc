@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "smart-trip-taipei",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": true,
+  "vars": {
+    "APP_ORIGIN": "https://341415abc.github.io"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "smart-trip-taipei",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

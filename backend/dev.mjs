@@ -1,0 +1,63 @@
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import worker from './src/worker.js';
+
+const url = file => new URL(file, import.meta.url);
+if (existsSync(url('./.dev.vars'))) process.loadEnvFile(fileURLToPath(url('./.dev.vars')));
+mkdirSync(url('./.local/'), { recursive: true });
+const sqlite = new DatabaseSync(url('./.local/smart-trip.sqlite'));
+sqlite.exec('PRAGMA journal_mode=WAL;');
+sqlite.exec(readFileSync(url('./migrations/0001_create_schema.sql'), 'utf8'));
+
+const DB = {
+  prepare(sql) {
+    const stmt = sqlite.prepare(sql);
+    return {
+      bind(...values) {
+        return { async first() { return stmt.get(...values) ?? null; }, async run() { return stmt.run(...values); } };
+      },
+    };
+  },
+};
+const port = Number(process.env.SMART_TRIP_PORT || 8787);
+const origin = 'http://127.0.0.1:' + port;
+const resources = {
+  '/': ['../北北基桃智慧出遊_DEMO.html', 'text/html; charset=utf-8'],
+  '/index.html': ['../北北基桃智慧出遊_DEMO.html', 'text/html; charset=utf-8'],
+  '/route-traffic.json': ['../route-traffic.json', 'application/json; charset=utf-8'],
+  '/route-cameras.json': ['../route-cameras.json', 'application/json; charset=utf-8'],
+};
+
+createServer(async (req, res) => {
+  try {
+    const target = new URL(req.url, origin);
+    if (target.pathname.startsWith('/api/')) {
+      const init = { method: req.method, headers: req.headers };
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        init.body = Readable.toWeb(req);
+        init.duplex = 'half';
+      }
+      const response = await worker.fetch(new Request(target, init), { ...process.env, APP_ORIGIN: origin, DB });
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+      return;
+    }
+    const resource = Object.hasOwn(resources, target.pathname) && resources[target.pathname];
+    if (!resource || !['GET', 'HEAD'].includes(req.method)) {
+      res.writeHead(404).end();
+      return;
+    }
+    let body = req.method === 'HEAD' ? null : await readFile(url(resource[0]));
+    if (body && resource[1].startsWith('text/html')) {
+      body = body.toString('utf8').replace('<meta name="smart-trip-api" content="">',
+        '<meta name="smart-trip-api" content="' + origin + '">');
+    }
+    res.writeHead(200, { 'Content-Type': resource[1], 'Cache-Control': 'no-store' }).end(body);
+  } catch {
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end('本機服務處理失敗。');
+  }
+}).listen(port, '127.0.0.1', () => console.log('Smart Trip ' + origin));
