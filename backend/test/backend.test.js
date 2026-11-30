@@ -6,6 +6,7 @@ import { districtForPoint } from '../src/catalog.js';
 import { demoStops } from '../src/demo.js';
 import routes from '../src/shilin-demo-routes.json' with { type: 'json' };
 import districts from '../src/taipei-districts.json' with { type: 'json' };
+import { getFeeds } from '../src/feeds.js';
 import { createWorker } from '../src/worker.js';
 
 const time = new Date('2026-11-30T13:00:00+08:00');
@@ -114,4 +115,44 @@ test('alerts and storage failures are reported separately from a successful plan
   const plan = await api.fetch(request('plan', { dataMode: 'simulation' }));
   assert.equal(plan.status, 200);
   assert.equal((await plan.json()).storage, 'unavailable');
+});
+
+test('TDX authorization uses a trimmed form and reports only the failure phase and HTTP status', async () => {
+  let authorizations = 0;
+  const result = await getFeeds({ TDX_CLIENT_ID: ' test-id ', TDX_CLIENT_SECRET: ' test-secret\r\n' }, {
+    now: time,
+    fetcher: async (url, options) => {
+      if (String(url).endsWith('/protocol/openid-connect/token')) {
+        authorizations++;
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(options.body)), {
+          grant_type: 'client_credentials', client_id: 'test-id', client_secret: 'test-secret',
+        });
+        return Response.json({ error: 'invalid_client' }, { status: 401 });
+      }
+      return new Response(null, { status: 503 });
+    },
+  });
+  assert.equal(authorizations, 1);
+  const failure = { code: 'tdx_authorization_failed', upstreamStatus: 401 };
+  assert.deepEqual(result.traffic.failure, failure);
+  assert.deepEqual(result.incidents.failure, failure);
+  assert.ok(!JSON.stringify(result).includes('test-secret'));
+});
+
+test('TDX throttling exposes the cooldown without trying each resource separately', async () => {
+  let calls = 0;
+  const env = { TDX_CLIENT_ID: 'fixture', TDX_CLIENT_SECRET: 'fixture' };
+  const fetcher = async url => {
+    if (String(url).includes('tdx.transportdata.tw')) {
+      calls++;
+      return new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+    }
+    return new Response(null, { status: 503 });
+  };
+  const first = await getFeeds(env, { fetcher, now: time });
+  const second = await getFeeds(env, { fetcher, now: time });
+  assert.equal(calls, 1);
+  const failure = { code: 'tdx_authorization_failed', upstreamStatus: 429, retryAfterSeconds: 120 };
+  assert.deepEqual(first.traffic.failure, failure);
+  assert.deepEqual(second.incidents.failure, failure);
 });

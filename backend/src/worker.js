@@ -31,8 +31,8 @@ function headerValues(request, env) {
 }
 
 function feedMetadata(feeds) {
-  return Object.fromEntries(Object.entries(feeds).map(([key, { status, source, updatedAt, sources }]) =>
-    [key, { status, source, updatedAt, ...(sources ? { sources } : {}) }]));
+  return Object.fromEntries(Object.entries(feeds).map(([key, { status, source, updatedAt, sources, failure }]) =>
+    [key, { status, source, updatedAt, ...(sources ? { sources } : {}), ...(failure ? { failure } : {}) }]));
 }
 
 function usableAt(item, instant) {

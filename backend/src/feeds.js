@@ -54,11 +54,36 @@ function xml(text) {
   return xmlParser.parse(text);
 }
 
+function retryAfterSeconds(value) {
+  if (!value) return null;
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) ? seconds : null;
+  }
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? Math.max(0, Math.ceil((timestamp - Date.now()) / 1000)) : null;
+}
+
 async function read(fetcher, url, init = {}) {
   // Workers accepts manual redirects. Treat a redirect like any other non-success response.
   const response = await fetcher(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(8000) });
-  if (!response.ok) throw new Error(`上游服務回應 ${response.status}`);
+  if (!response.ok) {
+    const error = new Error('上游服務回應 ' + response.status);
+    error.upstreamStatus = response.status;
+    if (response.status === 429) {
+      error.retryAfterSeconds = Math.max(60, retryAfterSeconds(response.headers.get('Retry-After')) ?? 0);
+    }
+    throw error;
+  }
   return response;
+}
+
+function tdxFailure(code, cause) {
+  const failure = { code };
+  const status = cause?.upstreamStatus;
+  if (Number.isInteger(status) && status >= 100 && status <= 599) failure.upstreamStatus = status;
+  if (status === 429 && Number.isSafeInteger(cause.retryAfterSeconds)) failure.retryAfterSeconds = cause.retryAfterSeconds;
+  return Object.assign(new Error('TDX 查詢失敗'), { tdxFailure: failure });
 }
 
 function cacheContext(env, fetcher) {
@@ -72,8 +97,12 @@ function cached(context, key, source, ttl, load) {
   const saved = context.feeds.get(key);
   if (saved && Date.now() < saved.expires) return saved.result;
   const entry = { expires: Infinity };
-  entry.result = Promise.resolve().then(load).catch(() => feed(source, null, [], 'unavailable')).then(result => {
-    entry.expires = Date.now() + (result.status === 'unavailable' ? 25000 : ttl);
+  entry.result = Promise.resolve().then(load).catch(error => ({
+    ...feed(source, null, [], 'unavailable'),
+    ...(error?.tdxFailure && { failure: error.tdxFailure }),
+  })).then(result => {
+    const retryMs = result.failure?.retryAfterSeconds * 1000 || 25000;
+    entry.expires = Date.now() + (result.status === 'unavailable' ? retryMs : ttl);
     return result;
   });
   context.feeds.set(key, entry);
@@ -81,14 +110,16 @@ function cached(context, key, source, ttl, load) {
 }
 
 async function accessToken(fetcher, env, context) {
-  if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET) return null;
+  const clientId = env.TDX_CLIENT_ID?.trim();
+  const clientSecret = env.TDX_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) throw tdxFailure('tdx_not_configured');
   if (context.auth && Date.now() < context.auth.expires) return context.auth.result;
   const entry = { expires: Infinity };
   entry.result = (async () => {
     const response = await read(fetcher, `${TDX}/auth/realms/TDXConnect/protocol/openid-connect/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.TDX_CLIENT_ID, client_secret: env.TDX_CLIENT_SECRET }),
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }).toString(),
     });
     const data = await response.json();
     const token = string(data.access_token);
@@ -97,8 +128,8 @@ async function accessToken(fetcher, env, context) {
     entry.expires = Date.now() + Math.max(0, seconds - 30) * 1000;
     return token;
   })().catch(error => {
-    entry.expires = Date.now() + 25000;
-    throw error;
+    entry.expires = Date.now() + (error.retryAfterSeconds * 1000 || 25000);
+    throw tdxFailure('tdx_authorization_failed', error);
   });
   context.auth = entry;
   return entry.result;
@@ -106,11 +137,23 @@ async function accessToken(fetcher, env, context) {
 
 async function tdxJson(fetcher, env, context, path) {
   const token = await accessToken(fetcher, env, context);
-  if (!token) throw new Error('未設定 TDX 金鑰');
   const url = new URL(`${TDX}/api/basic/${path}`);
   url.searchParams.set('$format', 'JSON');
-  const response = await read(fetcher, url, { headers: { Authorization: `Bearer ${token}` } });
-  return response.json();
+  try {
+    const response = await read(fetcher, url, { headers: { Authorization: 'Bearer ' + token } });
+    return await response.json();
+  } catch (error) {
+    throw tdxFailure('tdx_data_request_failed', error);
+  }
+}
+
+async function normalizeFeed(fetchData, normalize, now) {
+  const payload = await fetchData;
+  try {
+    return normalize(payload, now);
+  } catch (error) {
+    throw tdxFailure('tdx_data_format_unrecognized', error);
+  }
 }
 
 function rows(payload, names) {
@@ -381,8 +424,8 @@ export async function getFeeds(env, { fetcher = fetch, now = new Date() } = {}) 
   const context = cacheContext(env, fetcher);
   const group = (key, source, duration, load) => cached(context, key, source, duration, load);
   const [currentTraffic, currentIncidents, rain, typhoon, flood, forecast] = await Promise.all([
-    group('tdx-traffic', TDX_SOURCE, 2 * MINUTE, async () => normalizeTdxTraffic(await tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/City/Taipei'), now)),
-    group('tdx-events', TDX_SOURCE, 2 * MINUTE, async () => normalizeTdxEvents(await tdxJson(fetcher, env, context, 'v1/Traffic/RoadEvent/LiveEvent/City/Taipei'), now)),
+    group('tdx-traffic', TDX_SOURCE, 2 * MINUTE, () => normalizeFeed(tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/City/Taipei'), normalizeTdxTraffic, now)),
+    group('tdx-events', TDX_SOURCE, 2 * MINUTE, () => normalizeFeed(tdxJson(fetcher, env, context, 'v1/Traffic/RoadEvent/LiveEvent/City/Taipei'), normalizeTdxEvents, now)),
     group('cwa-rain', CWA_SOURCE, 4 * MINUTE, () => cwaAlert(fetcher, 'W-C0033-003', 'rain', 'https://www.cwa.gov.tw/V8/C/P/Warning/W26.html', now)),
     group('cwa-typhoon', CWA_SOURCE, 4 * MINUTE, () => cwaAlert(fetcher, 'W-C0034-001', 'typhoon', 'https://www.cwa.gov.tw/V8/C/P/Warning/FIFOWS.html', now)),
     group('ncdr-flood', FLOOD_SOURCE, 2 * MINUTE, () => floodAlerts(fetcher, now)),
