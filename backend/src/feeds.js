@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { readSharedTdxFeeds } from './tdx-cache.js';
 
 const TDX = 'https://tdx.transportdata.tw';
 const CWA_FILES = 'https://cwaopendata.s3.ap-northeast-1.amazonaws.com';
@@ -97,16 +98,17 @@ function cached(context, key, source, ttl, load) {
   const saved = context.feeds.get(key);
   if (saved && Date.now() < saved.expires) return saved.result;
   const entry = { expires: Infinity };
-  entry.result = Promise.resolve().then(load).catch(error => ({
-    ...feed(source, null, [], 'unavailable'),
-    ...(error?.tdxFailure && { failure: error.tdxFailure }),
-  })).then(result => {
+  entry.result = Promise.resolve().then(load).catch(error => unavailable(source, error)).then(result => {
     const retryMs = result.failure?.retryAfterSeconds * 1000 || 25000;
     entry.expires = Date.now() + (result.status === 'unavailable' ? retryMs : ttl);
     return result;
   });
   context.feeds.set(key, entry);
   return entry.result;
+}
+
+function unavailable(source, error) {
+  return { ...feed(source, null, [], 'unavailable'), ...(error?.tdxFailure && { failure: error.tdxFailure }) };
 }
 
 async function accessToken(fetcher, env, context) {
@@ -420,12 +422,25 @@ async function cwaForecast(fetcher, env, now) {
   }
 }
 
+function tdxFeeds(fetcher, env, context, now) {
+  const loads = {
+    traffic: () => normalizeFeed(tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/City/Taipei'), normalizeTdxTraffic, now),
+    incidents: () => normalizeFeed(tdxJson(fetcher, env, context, 'v1/Traffic/RoadEvent/LiveEvent/City/Taipei'), normalizeTdxEvents, now),
+  };
+  const loadPair = async load => Object.fromEntries(await Promise.all(Object.entries(loads)
+    .map(async ([name, fetchFeed]) => [name, await load(name, fetchFeed)])));
+  if (typeof env.DB?.prepare === 'function' && env.TDX_CLIENT_ID?.trim() && env.TDX_CLIENT_SECRET?.trim()) {
+    return readSharedTdxFeeds(env.DB, TDX_SOURCE, () => loadPair((_, fetchFeed) =>
+      fetchFeed().catch(error => unavailable(TDX_SOURCE, error))));
+  }
+  return loadPair((name, fetchFeed) => cached(context, 'tdx-' + name, TDX_SOURCE, 2 * MINUTE, fetchFeed));
+}
+
 export async function getFeeds(env, { fetcher = fetch, now = new Date() } = {}) {
   const context = cacheContext(env, fetcher);
   const group = (key, source, duration, load) => cached(context, key, source, duration, load);
-  const [currentTraffic, currentIncidents, rain, typhoon, flood, forecast] = await Promise.all([
-    group('tdx-traffic', TDX_SOURCE, 2 * MINUTE, () => normalizeFeed(tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/City/Taipei'), normalizeTdxTraffic, now)),
-    group('tdx-events', TDX_SOURCE, 2 * MINUTE, () => normalizeFeed(tdxJson(fetcher, env, context, 'v1/Traffic/RoadEvent/LiveEvent/City/Taipei'), normalizeTdxEvents, now)),
+  const [{ traffic: currentTraffic, incidents: currentIncidents }, rain, typhoon, flood, forecast] = await Promise.all([
+    tdxFeeds(fetcher, env, context, now),
     group('cwa-rain', CWA_SOURCE, 4 * MINUTE, () => cwaAlert(fetcher, 'W-C0033-003', 'rain', 'https://www.cwa.gov.tw/V8/C/P/Warning/W26.html', now)),
     group('cwa-typhoon', CWA_SOURCE, 4 * MINUTE, () => cwaAlert(fetcher, 'W-C0034-001', 'typhoon', 'https://www.cwa.gov.tw/V8/C/P/Warning/FIFOWS.html', now)),
     group('ncdr-flood', FLOOD_SOURCE, 2 * MINUTE, () => floodAlerts(fetcher, now)),

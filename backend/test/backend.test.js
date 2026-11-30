@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { districtForPoint } from '../src/catalog.js';
@@ -23,7 +23,10 @@ function request(path, body, headers = {}) {
 
 function database() {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('../migrations/0001_create_schema.sql', import.meta.url), 'utf8'));
+  const migrations = new URL('../migrations/', import.meta.url);
+  for (const name of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+    sqlite.exec(readFileSync(new URL(name, migrations), 'utf8'));
+  }
   const db = {
     prepare(sql) {
       return { bind(...values) {
@@ -155,4 +158,41 @@ test('TDX throttling exposes the cooldown without trying each resource separatel
   const failure = { code: 'tdx_authorization_failed', upstreamStatus: 429, retryAfterSeconds: 120 };
   assert.deepEqual(first.traffic.failure, failure);
   assert.deepEqual(second.incidents.failure, failure);
+});
+
+test('separate workers reuse a D1 snapshot without storing the TDX token', async () => {
+  const { db, sqlite } = database();
+  try {
+    let authorizations = 0;
+    const options = {
+      now: time,
+      fetcher: async url => {
+        const endpoint = String(url);
+        if (endpoint.endsWith('/protocol/openid-connect/token')) {
+          authorizations++;
+          return Response.json({ access_token: 'private-test-token', expires_in: 300 });
+        }
+        if (endpoint.includes('/v2/Road/Traffic/Live/City/Taipei')) {
+          return Response.json({ LiveTraffics: [{
+            SectionID: 'test-section', DataCollectTime: time.toISOString(), TravelSpeed: 35, CongestionLevel: 1,
+          }] });
+        }
+        if (endpoint.includes('/v1/Traffic/RoadEvent/LiveEvent/City/Taipei')) {
+          return Response.json({ LiveEvents: [] });
+        }
+        return new Response(null, { status: 503 });
+      },
+    };
+    const credentials = { DB: db, TDX_CLIENT_ID: 'test-client', TDX_CLIENT_SECRET: 'private-test-secret' };
+    const first = await getFeeds({ ...credentials }, options);
+    const second = await getFeeds({ ...credentials }, { ...options, fetcher: (...args) => options.fetcher(...args) });
+    assert.equal(first.traffic.status, 'ok');
+    assert.deepEqual(second.traffic.items, first.traffic.items);
+    assert.equal(second.incidents.status, 'empty');
+    assert.equal(authorizations, 1);
+    for (const row of sqlite.prepare('SELECT * FROM tdx_feed_cache').all()) {
+      const serialized = JSON.stringify(row);
+      assert.ok(!serialized.includes('private-test-token') && !serialized.includes('private-test-secret'));
+    }
+  } finally { sqlite.close(); }
 });

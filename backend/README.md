@@ -32,6 +32,8 @@ pnpm dev
 
 路況從 TDX 取得，車程以道路路網估計。只有有效、能定位到路段的官方通報會要求避開。資料無法取得、過期及查無警示有不同狀態。匿名摘要只寫入查詢編號、時間、出發時間差、路線比較、推薦理由及來源狀態。
 
+Worker 共用 D1 內近期的公開 TDX 車速和道路事件快照，並依授權端點的限流時間減少重試。快取不包含 TDX 金鑰、權杖或使用者行程。過期道路事件僅供參考，不能作為封閉路段的判斷依據。
+
 ## 部署
 
 Cloudflare 的 Worker 使用 wrangler.jsonc 和 DB 綁定。將 Worker 部署在專題擁有者的免費帳號。Wrangler 會在部署時自動配置 D1，部署後執行 migration，再確認 Worker 的 /api/v1/health 與模擬寫入。將正式 Worker 的 HTTPS 網域填入前端的 smart-trip-api meta，GitHub Pages 才會使用正式後端。

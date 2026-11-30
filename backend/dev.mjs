@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,7 +11,9 @@ if (existsSync(url('./.dev.vars'))) process.loadEnvFile(fileURLToPath(url('./.de
 mkdirSync(url('./.local/'), { recursive: true });
 const sqlite = new DatabaseSync(url('./.local/smart-trip.sqlite'));
 sqlite.exec('PRAGMA journal_mode=WAL;');
-sqlite.exec(readFileSync(url('./migrations/0001_create_schema.sql'), 'utf8'));
+for (const name of readdirSync(url('./migrations/')).filter(name => name.endsWith('.sql')).sort()) {
+  sqlite.exec(readFileSync(url('./migrations/' + name), 'utf8'));
+}
 
 const DB = {
   prepare(sql) {
@@ -53,7 +55,7 @@ createServer(async (req, res) => {
     }
     let body = req.method === 'HEAD' ? null : await readFile(url(resource[0]));
     if (body && resource[1].startsWith('text/html')) {
-      body = body.toString('utf8').replace('<meta name="smart-trip-api" content="">',
+      body = body.toString('utf8').replace(/<meta name="smart-trip-api" content="[^"]*">/,
         '<meta name="smart-trip-api" content="' + origin + '">');
     }
     res.writeHead(200, { 'Content-Type': resource[1], 'Cache-Control': 'no-store' }).end(body);
