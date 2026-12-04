@@ -481,7 +481,7 @@
                 <textarea id="trip-sentence" maxlength="500" placeholder="從臺北車站出發，先去大稻埕，再到士林夜市"></textarea>
                 <p id="gemini-trip-note" class="parsed-note">可輸入「學校在哪裡？」查詢已存地址。Gemini 限年滿 18 歲使用。行程文字會傳給 Google，請只使用公開地標或常用地點別名。解析時，已存地址留在這個瀏覽器。</p>
                 <div class="input-actions">
-                  <button type="button" id="parse-trip-sentence" class="btn">帶入行程</button>
+                  <button type="button" id="parse-trip-sentence" class="btn">一般解析</button>
                   <button type="button" id="parse-trip-gemini" class="btn" aria-describedby="gemini-trip-note">用 Gemini 解析</button>
                 </div>
                 <p id="trip-sentence-status" class="live-feedback" role="status"></p>
@@ -2495,7 +2495,7 @@
 
       function savedPlaceAliases() {
         const aliases = new Map(savedPlaces.map(place => [placeKey(place.name), place]));
-        const homeNames = ['住家', '家裡', '家', '我家'];
+        const homeNames = ['住家', '家裡', '家', '我家', '我的家', '我的住家'];
         const home = homeNames.map(name => aliases.get(name)).find(Boolean);
         if (home) for (const name of homeNames) if (!aliases.has(name)) aliases.set(name, home);
         for (const [name, place] of [...aliases]) {
@@ -2602,6 +2602,10 @@
         return '';
       }
 
+      function isReturnHome(sentence) {
+        return /(?:返回|回)(?:到|去)?\s*["「『]?\s*(?:我的)?(?:我家|住家|家裡|家)(?=\s*(?:["」』。,，、!?]|怎麼走|要多久|$))/u.test(placeKey(sentence));
+      }
+
       function maskSavedPlaces(sentence, aliases) {
         const tokens = new Map();
         if (!aliases.size) return { sentence, tokens };
@@ -2623,7 +2627,7 @@
           const endsPlace = /^(?:$|[\s,，、。!?"」』→]|到|去|回|和|跟|與|出發|前往|經過|再|然後|接著|之後|最後|騎|開車|步行|走路|集合|附近|的|怎麼走|要多久)/u;
           if (!address && !(alias && startsPlace.test(text.slice(0, offset)) && endsPlace.test(text.slice(offset + match.length)))) return match;
           let token;
-          do { token = `地點Z${++sequence}X`; } while (original.includes(placeKey(token)));
+          do { token = `Z${++sequence}X`; } while (original.includes(placeKey(token)));
           tokens.set(placeKey(token), { place: address ?? alias, original: match });
           return token;
         });
@@ -2631,13 +2635,14 @@
       }
 
       function restoreSavedPlace(value, tokens) {
-        const key = placeKey(value).replace(/^我的/u, '').replace(/^["「『]|["」』]$/gu, '').replaceAll(' ', '');
+        const key = placeKey(value).replace(/^我的/u, '').replace(/^["「『]|["」』]$/gu, '').replaceAll(' ', '').replace(/^地點/u, '');
         const direct = tokens.get(key);
-        return direct?.place.name ?? value.replace(/地點\s*Z\s*\d+\s*X/giu, token => tokens.get(placeKey(token).replaceAll(' ', ''))?.original ?? token);
+        return direct?.place.name ?? value.replace(/(?:地點\s*)?\bZ\s*\d+\s*X\b/giu,
+          token => tokens.get(placeKey(token).replaceAll(' ', '').replace(/^地點/u, ''))?.original ?? token);
       }
 
       function completeSavedPlaceRoute(places, tokens) {
-        const matches = places.map(place => Array.from(placeKey(place).matchAll(/地點\s*z\s*\d+\s*x/gu),
+        const matches = places.map(place => Array.from(placeKey(place).matchAll(/\bz\s*\d+\s*x\b/gu),
           ([token]) => token.replaceAll(' ', '')).filter(key => tokens.has(key)));
         return matches.every(place => place.length <= 1) && matches.flat().join(',') === [...tokens.keys()].join(',');
       }
@@ -3008,6 +3013,14 @@
           setStatus(sentenceStatus, answer);
           return;
         }
+        if (!aliases.has('家') && isReturnHome(sentenceInput.value)) {
+          $('saved-places-settings').open = true;
+          if (!savedPlaceName.value) savedPlaceName.value = '住家';
+          setStatus(savedPlaceStatus, '請先儲存「住家」的地址，再解析回家的行程。', true);
+          setStatus(sentenceStatus, '請先在「常用地點設定」儲存住家地址。', true);
+          savedPlaceAddress.focus();
+          return;
+        }
         const { sentence, tokens } = maskSavedPlaces(sentenceInput.value, aliases);
         const controller = new AbortController();
         parseController = controller;
@@ -3043,7 +3056,7 @@
           departureLimits();
           departureInput.value = reply.departureAt ? taipeiDate(reply.departureAt) : '';
           resetRoute();
-          let parsedStatus = '已按順序帶入地點。';
+          let parsedStatus = '一般解析已按順序帶入地點。';
           if (useGemini) parsedStatus = reply.parser === 'gemini' ? 'Gemini 已按順序帶入地點。'
             : `${geminiFallbackReasons[reply.fallback] ?? ''}已使用一般解析帶入地點。`;
           setStatus(sentenceStatus, parsedStatus + '請逐一搜尋並選取正確地點。');

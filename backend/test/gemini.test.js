@@ -51,6 +51,58 @@ test('the original parser stays local with a Gemini key configured', async t => 
   assert.equal(sent, 0);
 });
 
+test('rule parsing recognizes returning home and preserves names such as 回龍', async () => {
+  const worker = createWorker({ clock, fetcher: async () => assert.fail('Rule parsing must stay local') });
+  for (const [sentence, places] of [
+    ['從淡水回家', ['淡水', '家']],
+    ['從淡水回Z1X', ['淡水', 'Z1X']],
+    ['從淡水回到Z1X', ['淡水', 'Z1X']],
+    ['從回龍到臺北車站', ['回龍', '臺北車站']],
+    ['從回龍回家', ['回龍', '家']],
+  ]) {
+    const response = await worker.fetch(request({ sentence }));
+    assert.equal(response.status, 200, sentence);
+    assert.deepEqual(await response.json(), { ...ruleResult, places }, sentence);
+  }
+});
+
+test('a Gemini outage falls back to rule parsing without replacing the home token', async t => {
+  const sentence = '從淡水回Z1X';
+  let sent;
+  const worker = createWorker({ clock, fetcher: async (url, init) => {
+    sent = JSON.parse(init.body).contents[0].parts[0].text;
+    return new Response(null, { status: 503 });
+  } });
+  const response = await worker.fetch(request({ sentence, parser: 'gemini' }), {
+    DB: database(t), GEMINI_API_KEY: key,
+  });
+  assert.equal(sent, sentence);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ...ruleResult, places: ['淡水', 'Z1X'], parser: 'rules', fallback: 'unavailable',
+    failure: { stage: 'upstream', status: 503 },
+  });
+});
+
+test('the Gemini option sends colloquial routes without rewriting them as rule syntax', async t => {
+  const sentence = '我人在淡水，想先去臺北車站，再回Z1X';
+  const places = ['淡水', '臺北車站', 'Z1X'];
+  let calls = 0;
+  const worker = createWorker({ clock, fetcher: async (url, init) => {
+    calls++;
+    assert.equal(JSON.parse(init.body).contents[0].parts[0].text, sentence.normalize('NFKC'));
+    return candidate({ places, departureAt: null });
+  } });
+  const env = { DB: database(t), GEMINI_API_KEY: key };
+  const rules = await worker.fetch(request({ sentence }), env);
+  assert.equal(rules.status, 422);
+  assert.equal(calls, 0);
+  const model = await worker.fetch(request({ sentence, parser: 'gemini' }), env);
+  assert.equal(model.status, 200);
+  assert.deepEqual(await model.json(), { ...ruleResult, places, parser: 'gemini' });
+  assert.equal(calls, 1);
+});
+
 test('Gemini parses an explicitly requested sentence and uses the key in a header only', async t => {
   const input = '臺北車站出發，我想下午兩點先去大稻埕，最後到士林夜市。';
   const calls = [];
