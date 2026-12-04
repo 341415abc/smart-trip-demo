@@ -57,6 +57,8 @@ test('rule parsing recognizes returning home and preserves names such as 回龍'
     ['從淡水回家', ['淡水', '家']],
     ['從淡水回Z1X', ['淡水', 'Z1X']],
     ['從淡水回到Z1X', ['淡水', 'Z1X']],
+    ['從淡水老街 到士林夜市 在回家', ['淡水老街', '士林夜市', '家']],
+    ['從淡水老街 到士林夜市 在回Z1X', ['淡水老街', '士林夜市', 'Z1X']],
     ['從回龍到臺北車站', ['回龍', '臺北車站']],
     ['從回龍回家', ['回龍', '家']],
   ]) {
@@ -67,7 +69,7 @@ test('rule parsing recognizes returning home and preserves names such as 回龍'
 });
 
 test('a Gemini outage falls back to rule parsing without replacing the home token', async t => {
-  const sentence = '從淡水回Z1X';
+  const sentence = '從淡水老街 到士林夜市 在回Z1X';
   let sent;
   const worker = createWorker({ clock, fetcher: async (url, init) => {
     sent = JSON.parse(init.body).contents[0].parts[0].text;
@@ -79,7 +81,7 @@ test('a Gemini outage falls back to rule parsing without replacing the home toke
   assert.equal(sent, sentence);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    ...ruleResult, places: ['淡水', 'Z1X'], parser: 'rules', fallback: 'unavailable',
+    ...ruleResult, places: ['淡水老街', '士林夜市', 'Z1X'], parser: 'rules', fallback: 'unavailable',
     failure: { stage: 'upstream', status: 503 },
   });
 });

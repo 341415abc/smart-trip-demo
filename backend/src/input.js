@@ -92,12 +92,12 @@ export function parseSentence(value, now) {
   const from = sentence.match(/^(?:我要|我想|我)?\s*(?:現在\s*)?(?:從|由)\s*(.+)$/);
   if (!from) throw new RequestError('請用「從起點出發，先去途經點，再到終點」或「從起點到終點」。', 422, 'needs_confirmation');
   const route = from[1]
-    .replace(/(?:出發[，,、。\s]*)?(?:再|最後)?(?:返回|回)(?:到|去)?\s*(?=["「『]?\s*(?:(?:地點)?Z\d+X|(?:我的)?(?:我家|住家|家裡|家))(?=$|[\s"」』，,、。！？!?]))/giu, '→')
+    .replace(/(?:出發[，,、。\s]*)?(?:(?:然後|接著|最後)\s*)?(?:再|在)?\s*(?:返回|回)(?:到|去)?\s*(?=["「『]?\s*(?:(?:地點)?Z\d+X|(?:我的)?(?:我家|住家|家裡|家))(?=$|[\s"」』，,、。！？!?]))/giu, '→')
     .replace(/出發(?:[，,、。\s]*)/u, '→')
     .replace(/[，,、]\s*(?=(?:先|然後|接著|最後|再)?\s*(?:到|去|經過|前往))/gu, '→')
     .replace(/\s*→\s*/gu, '→')
     .replace(/(?<!→)\s*(?:先|然後|接著|最後|再)\s*(?:到|去|經過|前往)/gu, '→');
-  const stops = (route.includes('→') ? route.split('→') : route.split(/\s*(?:到|前往)\s*/u))
+  const stops = route.split(/\s*(?:→(?:\s*(?:先|然後|接著|最後|再)?\s*(?:到|去|經過|前往))?|到|前往)\s*/u)
     .map(part => part.trim()
       .replace(/^(?:先|然後|接著|最後|再)?\s*(?:到|去|經過|前往)/u, '')
       .replace(/[。！？!?，,、]+$/u, '').trim());
