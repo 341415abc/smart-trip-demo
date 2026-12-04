@@ -397,10 +397,15 @@
     .route-layer-key { width: 9px; height: 9px; border-radius: 50%; background: #398478; }
     .route-layer-key.camera-key { background: #1d5495; }
     .route-layer-key.rain-key { background: #a6570d; }
-    .live-map-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; margin: 0 12px 8px; color: #304e68; font-size: .8125rem; }
-    .live-map-legend span { display: flex; align-items: center; gap: 6px; }
-    .live-map-legend i { width: 24px; border-top: 5px solid #1766c5; border-radius: 3px; }
-    .live-map-legend .traffic-legend-line { border-top: 3px dashed #22905f; border-radius: 0; }
+    .live-map-legend { display: grid; gap: 4px; margin: 0 12px 8px; padding: 7px 9px; background: #f5faff; border: 1px solid var(--line); border-radius: 8px; color: #294761; font-size: .8125rem; }
+    .live-map-legend-route, .traffic-legend-levels { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+    .traffic-legend-levels { margin: 0; padding: 0; list-style: none; }
+    .live-map-legend-route > span:first-child, .traffic-legend-levels li { display: inline-flex; align-items: center; gap: 5px; }
+    .traffic-legend-levels li { white-space: nowrap; }
+    .live-map-legend i { flex: 0 0 21px; height: 8px; border: 2px solid #1766c5; border-radius: 4px; background: #1766c5; }
+    .traffic-legend-levels i { background: var(--traffic-color); }
+    .live-map-legend .traffic-legend-note { color: #49647b; }
+    #route-layer-toolbar:has(#map-traffic-layer:not(:checked)) + .live-map-legend .traffic-legend-content { display: none; }
     .route-feed-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 7px; margin: 0 12px 12px; }
     .route-feed-summary details { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; background: #f8fcff; font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
     .route-feed-summary summary { color: var(--ink); font-weight: 750; }
@@ -532,16 +537,26 @@
               </div>
               <button class="btn" id="route-layer-refresh" type="button">更新沿途資料</button>
             </div>
-            <div class="live-map-legend" id="live-map-legend" role="group" aria-label="地圖圖例" hidden>
-              <span><i aria-hidden="true"></i>藍色實線 · 選取的路線</span>
-              <span><i class="traffic-legend-line" aria-hidden="true"></i>彩色短線 · 即時路況</span>
+            <div class="live-map-legend" id="live-map-legend" role="group" aria-label="路線與即時路況圖例" hidden>
+              <div class="live-map-legend-route">
+                <span><i aria-hidden="true"></i>藍線 · 選取的路線</span>
+                <span class="traffic-legend-note traffic-legend-content">純藍路段目前無可確認的路況</span>
+              </div>
+              <ul class="traffic-legend-levels traffic-legend-content" role="list" aria-label="即時路況等級">
+                <li><i style="--traffic-color:#138044" aria-hidden="true"></i>順暢</li>
+                <li><i style="--traffic-color:#edb900" aria-hidden="true"></i>車流較多</li>
+                <li><i style="--traffic-color:#dc640e" aria-hidden="true"></i>壅塞</li>
+                <li><i style="--traffic-color:#c02d39" aria-hidden="true"></i>嚴重壅塞</li>
+                <li><i style="--traffic-color:#83143a" aria-hidden="true"></i>極度壅塞</li>
+                <li><i style="--traffic-color:#536572" aria-hidden="true"></i>僅有車速</li>
+              </ul>
             </div>
             <div id="live-map" role="region" aria-label="互動路線地圖"></div>
             <p id="live-map-status" class="live-feedback live-map-status" role="status" aria-live="polite"></p>
             <div class="route-feed-summary" id="route-feed-summary" hidden>
               <details id="route-traffic-details">
                 <summary id="route-traffic-status">即時路況</summary>
-                <p>依臺北市、國道與省道的官方回報比對行車方向。綠色短線表示順暢，黃色表示車流較多，橘色表示壅塞，紅色及深紅色表示嚴重壅塞。</p>
+                <p>依臺北市、國道與省道的官方回報比對行車方向。點地圖上的彩色路段可看車速、資料來源和量測時間。</p>
                 <p id="route-traffic-info"></p>
                 <ul id="route-traffic-list" hidden></ul>
                 <p><a href="https://tdx.transportdata.tw/api-service/swagger/basic/7f07d940-91a4-495d-9465-1c9df89d709c" target="_blank" rel="noopener">交通部 TDX 路況</a></p>
@@ -1954,7 +1969,7 @@
       const titles = { traffic: '即時路況', camera: 'CCTV', rain: '天氣與淹水警示' };
       const updateTime = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
       const dateText = value => Number.isFinite(new Date(value).getTime()) && value ? updateTime.format(new Date(value)) : '時間未提供';
-      const levels = { 1: ['順暢', '#22905f'], 2: ['車流較多', '#bd800b'], 3: ['壅塞', '#da6817'], 4: ['嚴重壅塞', '#bc3340'], 5: ['極度壅塞', '#892044'] };
+      const levels = { 1: ['順暢', '#138044'], 2: ['車流較多', '#edb900'], 3: ['壅塞', '#dc640e'], 4: ['嚴重壅塞', '#c02d39'], 5: ['極度壅塞', '#83143a'] };
       const scaleLat = 111320;
       const scaleLng = 102000;
       const cellSize = 750;
@@ -1966,6 +1981,7 @@
       let map;
       let currentPath;
       let corridor;
+      let trafficMatcher;
       let cameraLoad;
       let generation = 0;
       let backendOverlay = false;
@@ -2005,7 +2021,7 @@
         return { cells, samples, bounds };
       }
 
-      function nearest(point, maxDistance, heading) {
+      function nearest(point, maxDistance) {
         const [x, y] = project(point);
         const { left, right, bottom, top } = corridor.bounds;
         if (x < left - maxDistance || x > right + maxDistance || y < bottom - maxDistance || y > top + maxDistance) return null;
@@ -2017,7 +2033,6 @@
           if (!segments) continue;
           for (const segment of segments) {
             const { dx, dy, length } = segment;
-            if (heading && (heading[0] * dx + heading[1] * dy) / length < .72) continue;
             const ratio = Math.max(0, Math.min(1, ((x - segment.x) * dx + (y - segment.y) * dy) / (length * length)));
             const distance = Math.hypot(x - segment.x - ratio * dx, y - segment.y - ratio * dy);
             if (distance <= maxDistance && (!best || distance < best.distance)) best = { distance, progress: segment.progress + ratio * length };
@@ -2026,36 +2041,17 @@
         return best;
       }
 
-      function matchingLines(paths) {
-        const lines = [];
-        for (const path of paths) {
-          let group = [];
-          let matchedDistance = 0;
-          function finish() {
-            if (matchedDistance >= 80) lines.push(group);
-            group = [];
-            matchedDistance = 0;
-          }
-          for (let i = 1; i < path.length; i++) {
-            const start = path[i - 1];
-            const end = path[i];
-            const dx = (end[1] - start[1]) * scaleLng;
-            const dy = (end[0] - start[0]) * scaleLat;
-            const length = Math.hypot(dx, dy);
-            if (!length) continue;
-            const steps = Math.ceil(length / 110);
-            const heading = [dx / length, dy / length];
-            for (let step = 0; step < steps; step++) {
-              const center = interpolate(start, end, (step + .5) / steps);
-              if (!nearest(center, 48, heading)) { finish(); continue; }
-              if (!group.length) group.push(interpolate(start, end, step / steps));
-              group.push(interpolate(start, end, (step + 1) / steps));
-              matchedDistance += length / steps;
-            }
-          }
-          finish();
+      function getTrafficMatcher() {
+        if (!trafficMatcher) {
+          const path = currentPath;
+          trafficMatcher = import('./route-traffic-match.mjs')
+            .then(({ createTrafficMatcher }) => createTrafficMatcher(path))
+            .catch(() => {
+              if (currentPath === path) trafficMatcher = undefined;
+              throw new Error('無法載入路況比對程式，請重新整理後再試。');
+            });
         }
-        return lines;
+        return trafficMatcher;
       }
 
       function ringContains(ring, x, y) {
@@ -2133,22 +2129,22 @@
         $(`route-${kind}-info`).textContent = detail;
       }
 
-      function trafficResult(feed) {
+      function trafficResult({ feed, match }) {
         const segments = [];
         for (const group of feed.feeds) for (const section of group.sections) {
           const level = levels[section.level];
           if (!level) continue;
-          const paths = matchingLines(section.paths);
+          const paths = match(section.paths);
           if (paths.length) segments.push({ ...section, paths, level, source: group.source });
         }
         const missing = feed.errors.map(issue => issue.name).join('、');
         const checked = feed.feeds.map(group => group.name).join('、');
         if (!feed.feeds.length) setInfo('traffic', '資料暫時無法查詢', feed.errors[0]?.message || '資料來源未回傳有效路況。可稍後更新或查看交通部 TDX。');
         else if (!feed.feeds.some(group => group.sections.some(section => section.level))) setInfo('traffic', '資料時間或狀態未確認', '來源目前沒有有效觀測，稍後可更新查詢。');
-        else if (!segments.length) setInfo('traffic', '沿途未有資料', `已查詢${checked}公開回報。${missing ? `${missing}來源目前無法查詢。` : '此路線尚無可比對的方向路段。'}`);
+        else if (!segments.length) setInfo('traffic', '沿途未比對到路況', `已查詢${checked}公開回報。${missing ? `${missing}來源目前無法查詢。` : '沒有可與這條路線同向對齊的觀測。'}`);
         else {
           const newest = segments.reduce((best, section) => Math.max(best, Date.parse(section.observedAt) || 0), 0);
-          setInfo('traffic', `${segments.length} 路段`, `最新量測 ${dateText(newest)}。${missing ? `${missing}來源未提供可用資料。` : '有路況觀測的路段會加上彩色短線。'}`);
+          setInfo('traffic', `${segments.length} 路段`, `最新量測 ${dateText(newest)}。${missing ? `${missing}來源未提供可用資料。` : ''}`);
         }
         return segments;
       }
@@ -2222,12 +2218,12 @@
           });
           listRows(kind, rows);
         } else if (kind === 'traffic') {
-          const stroke = { pane: 'routeLiveTraffic', dashArray: '9 7', lineCap: 'butt' };
+          const stroke = { pane: 'routeLiveTraffic', smoothFactor: 0, lineCap: 'butt' };
           for (const item of items) {
             const [label, color] = item.level;
             const speed = Number.isFinite(item.speed) && item.speed >= 0 ? `時速 ${Math.round(item.speed)} 公里` : '';
             L.polyline(item.paths, { ...stroke, color: '#fff', weight: 8, opacity: 1, interactive: false }).addTo(layer);
-            L.polyline(item.paths, { ...stroke, color, weight: 4, opacity: 1 }).addTo(layer)
+            L.polyline(item.paths, { ...stroke, color, weight: 6, opacity: 1 }).addTo(layer)
               .bindPopup(() => popup(item.name, [`${label}${speed ? ` · ${speed}` : ''}`, `${item.source} · ${dateText(item.observedAt)}`]));
           }
         } else {
@@ -2241,12 +2237,15 @@
       }
 
       const sources = {
-        traffic: [() => {
+        traffic: [async () => {
           const { left, right, bottom, top } = corridor.bounds;
           // Skip the Taipei request when the route is outside the city's approximate bounds.
           const [west, south] = project([24.95, 121.44]);
           const [east, north] = project([25.22, 121.68]);
-          return liveTraffic.load(right >= west && left <= east && top >= south && bottom <= north);
+          const [feed, match] = await Promise.all([
+            liveTraffic.load(right >= west && left <= east && top >= south && bottom <= north), getTrafficMatcher(),
+          ]);
+          return { feed, match };
         }, trafficResult],
         camera: [loadCameras, cameraResult],
         rain: [() => liveRain.load(), rainResult],
@@ -2280,15 +2279,20 @@
         if (now === generation) $('route-layer-refresh').disabled = false;
       }
 
-      function showBackendOverlays(route, plan) {
+      async function showBackendOverlays(route, plan, currentGeneration) {
         const { sources } = plan;
         const sourceState = { unavailable: '資料暫時無法取得', stale: '資料已過期', empty: '查無資料' };
-        display.traffic = route.traffic.flatMap(item => {
-          const level = levels[item.level] ?? (Number.isFinite(item.speed) ? ['車速觀測', '#476a76'] : null);
-          return level ? [{ ...item, level, source: sources.traffic.source }] : [];
+        let match = paths => paths;
+        if (route.traffic.length && !route.trafficAligned) match = await getTrafficMatcher().catch(() => () => []);
+        if (currentGeneration !== generation) return;
+        display.traffic = (route.blocked ? [] : route.traffic).flatMap(item => {
+          const paths = match(item.paths);
+          const level = levels[item.level] ?? (Number.isFinite(item.speed) ? ['車速觀測', '#536572'] : null);
+          return paths.length && level ? [{ ...item, paths, level, source: sources.traffic.source }] : [];
         });
-        setInfo('traffic', display.traffic.length + ' 路段 · ' + route.incidents.length + ' 則事件',
-          '車流是目前觀測。' + (sourceState[sources.traffic.status] ?? '量測時間 ' + dateText(sources.traffic.updatedAt))
+        const coverage = route.blocked ? '路線需避開' : display.traffic.length ? `${display.traffic.length} 路段` : '沿途未比對到路況';
+        setInfo('traffic', coverage + ' · ' + route.incidents.length + ' 則事件',
+          (sourceState[sources.traffic.status] ?? '車流量測時間 ' + dateText(sources.traffic.updatedAt))
           + '。道路事件' + (sourceState[sources.incidents.status] ?? '已比對') + '。');
         listRows('traffic', route.incidents.map(item => element('li',
           (item.mustAvoid ? '需避開 · ' : '') + item.title)));
@@ -2314,6 +2318,7 @@
 
       function select(path, route, plan) {
         if (currentPath === path && !route) return;
+        if (currentPath !== path) trafficMatcher = undefined;
         currentPath = path;
         corridor = path ? routeIndex(path) : null;
         backendOverlay = Boolean(route && plan);
@@ -2328,7 +2333,7 @@
         }
         listRows('rain', []);
         listRows('traffic', []);
-        if (backendOverlay) showBackendOverlays(route, plan);
+        if (backendOverlay) showBackendOverlays(route, plan, generation);
         else if (path) refresh();
       }
 
@@ -2864,9 +2869,10 @@
         const selected = routes[chosen];
         if (selected) {
           const blocked = selected.blocked || (floodDemoActive && chosen === 0);
-          const weight = blocked || floodDemoActive ? 6 : 12;
-          L.polyline(selected.path, { color: '#fff', weight: weight + 4, opacity: .9 }).addTo(mapLayers);
-          L.polyline(selected.path, { color: blocked ? '#b6303e' : '#1766c5', weight, opacity: 1, dashArray: blocked ? '7 7' : null }).addTo(mapLayers);
+          const weight = blocked || floodDemoActive ? 6 : 10;
+          L.polyline(selected.path, { color: '#fff', weight: weight + 4, opacity: .9, smoothFactor: 0 }).addTo(mapLayers);
+          L.polyline(selected.path, { color: blocked ? '#b6303e' : '#1766c5', weight, opacity: 1, smoothFactor: 0,
+            dashArray: blocked ? '7 7' : null }).addTo(mapLayers);
           selected.waypoints.forEach((snap, index) => {
             if (!(snap?.distance >= 80) || !destinations[index]) return;
             const place = destinations[index];

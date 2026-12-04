@@ -1,3 +1,5 @@
+import { createTrafficMatcher } from '../../route-traffic-match.mjs';
+
 const CELL_SIZE = 500;
 const MAX_CONGESTION_AGE = 15 * 60_000;
 const TIE_SECONDS = 3 * 60;
@@ -322,9 +324,12 @@ export function analyzeRoutes({
     const incidentHitsAtDeparture = allIncidents.filter(item => activeAt(item, at));
     const alertHitsAtDeparture = allAlerts.filter(item => activeAt(item, at));
     const trafficHits = [];
-    for (const item of freshTraffic) {
-      const paths = item.paths.flatMap(path => nearbyLineParts(index, path, 42, 30));
-      if (paths.length) trafficHits.push({ ...item, paths });
+    if (freshTraffic.length) {
+      const matchTraffic = createTrafficMatcher(route.path);
+      for (const item of freshTraffic) {
+        const paths = matchTraffic(item.paths);
+        if (paths.length) trafficHits.push({ ...item, paths });
+      }
     }
     const obstacle = incidentHitsAtDeparture.find(isObstacle);
     return {
@@ -333,7 +338,8 @@ export function analyzeRoutes({
         ...route, blocked: Boolean(obstacle), estimatedDuration: route.duration,
         reason: obstacle ? `須避開官方通報路段（${obstacle.title}）。` : '可比較的候選路線。',
         congestionCount: trafficHits.filter(item => item.level >= 4).length,
-        traffic: trafficHits, incidents: incidentHitsAtDeparture, cameras: routeCameras(index, cameras), alerts: alertHitsAtDeparture,
+        traffic: trafficHits, trafficAligned: true,
+        incidents: incidentHitsAtDeparture, cameras: routeCameras(index, cameras), alerts: alertHitsAtDeparture,
       },
     };
   });

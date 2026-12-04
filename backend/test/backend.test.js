@@ -7,6 +7,7 @@ import { demoStops } from '../src/demo.js';
 import routes from '../src/shilin-demo-routes.json' with { type: 'json' };
 import districts from '../src/taipei-districts.json' with { type: 'json' };
 import { getFeeds } from '../src/feeds.js';
+import { analyzeRoutes } from '../src/planning.js';
 import { createWorker } from '../src/worker.js';
 
 const time = new Date('2026-11-30T13:00:00+08:00');
@@ -109,6 +110,46 @@ test('live backend contract matches city warnings, traffic incidents and a drier
   assert.ok(plan.routes[1].cameras.length > 0);
   assert.deepEqual(plan.routes[1].alerts.map(alert => alert.type).sort(), ['flood', 'rain', 'typhoon']);
   assert.equal(plan.suggestions[0].probability, 20);
+});
+
+test('route traffic follows the selected road through a bend and ignores other roads', () => {
+  const point = (east, north) => [25 + north / 111_195, 121.5 + east / 101_000];
+  const corner = point(140, 0);
+  const path = [point(0, 0), corner, point(140, 140)];
+  const makeTraffic = (id, points) => ({ id, paths: [points], level: 4, observedAt: time.toISOString() });
+  const traffic = [
+    makeTraffic('same-road', [point(8, 5), point(100, 5), corner, point(140, 126)]),
+    makeTraffic('parallel', [point(10, 26), point(115, 26)]),
+    makeTraffic('crossing', [point(60, -100), point(60, 100)]),
+    makeTraffic('opposite', [point(130, 0), point(8, 0)]),
+  ];
+  const { routes: [route] } = analyzeRoutes({
+    routes: [{ path, duration: 90 }], traffic, departureAt: time, now: time,
+  });
+  assert.equal(route.trafficAligned, true);
+  assert.deepEqual(route.traffic.map(item => item.id), ['same-road']);
+  assert.equal(route.congestionCount, 1);
+  const [matched] = route.traffic[0].paths;
+  assert.equal(route.traffic[0].paths.length, 1);
+  assert.deepEqual(matched[0][0], path[0][0]);
+  assert.deepEqual(matched.at(-1)[1], path.at(-1)[1]);
+  assert.ok(matched.some(([lat, lng]) => lat === corner[0] && lng === corner[1]));
+  assert.ok(matched.every(([lat, lng]) => lat === corner[0] || lng === corner[1]));
+});
+
+test('route traffic leaves gaps instead of connecting separated matches', () => {
+  const point = (east, north) => [25 + north / 111_195, 121.5 + east / 101_000];
+  const path = [point(0, 0), point(420, 0)];
+  const detour = [point(15, 3), point(100, 3), point(145, 60), point(285, 60), point(330, 3), point(400, 3)];
+  const { routes: [route] } = analyzeRoutes({
+    routes: [{ path, duration: 90 }], departureAt: time, now: time,
+    traffic: [{ id: 'split', paths: [detour], level: 2, observedAt: time.toISOString() }],
+  });
+  const { paths } = route.traffic[0];
+  assert.equal(paths.length, 2);
+  const [, longitudeAtGap] = point(210, 0);
+  assert.ok(paths[0].at(-1)[1] < longitudeAtGap && paths[1][0][1] > longitudeAtGap);
+  assert.ok(paths.flat().every(([lat]) => lat === path[0][0]));
 });
 
 test('alerts and storage failures are reported separately from a successful plan', async () => {

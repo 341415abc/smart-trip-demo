@@ -31,6 +31,7 @@ const resources = {
   '/': ['../北北基桃智慧出遊_DEMO.html', 'text/html; charset=utf-8'],
   '/index.html': ['../北北基桃智慧出遊_DEMO.html', 'text/html; charset=utf-8'],
   '/route-traffic.json': ['../route-traffic.json', 'application/json; charset=utf-8'],
+  '/route-traffic-match.mjs': ['../route-traffic-match.mjs', 'text/javascript; charset=utf-8'],
   '/route-cameras.json': ['../route-cameras.json', 'application/json; charset=utf-8'],
 };
 
