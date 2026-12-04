@@ -16,6 +16,8 @@ const responseJsonSchema = {
 const contactDetails = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:\+?886[ -]?)?0?9(?:[ -]?\d){8}\b|\b[a-z][12]\d{8}\b/i;
 const addressNumber = '[0-9〇零一二兩三四五六七八九十百千]{1,8}';
 const doorNumber = new RegExp(`(?:路|街|巷|弄)\\s*(?:${addressNumber}\\s*(?:段|巷|弄)\\s*)*${addressNumber}(?:之${addressNumber})?\\s*號`, 'u');
+const providerReasons = new Set(['API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_HTTP_REFERRER_BLOCKED',
+  'API_KEY_IP_ADDRESS_BLOCKED', 'SERVICE_DISABLED', 'BILLING_DISABLED', 'CONSUMER_INVALID', 'FREE_TIER_VERIFICATION_REQUIRED']);
 
 async function reserveCall(db, day) {
   return Boolean(await db.prepare(`
@@ -53,10 +55,13 @@ async function askGemini(sentence, key, db, now, fetcher) {
   if (!key) return { fallback: 'not_configured' };
   if (contactDetails.test(sentence) || doorNumber.test(sentence)) return { fallback: 'private_input' };
   const taipeiTime = new Date(now.getTime() + taipeiOffset).toISOString().replace('Z', '+08:00');
+  let stage = 'quota_storage';
   try {
     if (!await reserveCall(db, taipeiTime.slice(0, 10))) return { fallback: 'rate_limited' };
+    stage = 'request';
     const response = await fetcher(endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
+      // Stop redirects without requiring the Workers fetch_redirect_error flag.
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(7000),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: [
@@ -69,29 +74,33 @@ async function askGemini(sentence, key, db, now, fetcher) {
         generationConfig: { responseMimeType: 'application/json', responseJsonSchema, maxOutputTokens: 512 },
       }),
     });
+    stage = 'response';
     if (!response.ok) {
-      await response.body?.cancel();
-      return { fallback: response.status === 429 ? 'rate_limited' : 'unavailable' };
+      const data = await response.json().catch(() => null);
+      const details = data?.error?.details;
+      const reason = Array.isArray(details) && details.find(item => providerReasons.has(item?.reason))?.reason;
+      return { fallback: response.status === 429 ? 'rate_limited' : 'unavailable',
+        failure: { stage: 'upstream', status: response.status, ...(reason && { reason }) } };
     }
     const data = await response.json();
     const result = readCandidate(data.candidates?.[0], sentence);
     if (result) return { result };
-  } catch { /* Do not expose or log upstream errors, key, or sentence. */ }
-  return { fallback: 'unavailable' };
+  } catch { /* Report only the stage, never the raw exception or upstream response. */ }
+  return { fallback: 'unavailable', failure: { stage } };
 }
 
 export async function parseItinerary(body, env, now, fetcher) {
   if (body.parser !== 'gemini') return parseSentence(body.sentence, now);
   const sentence = getSentence(body.sentence);
-  const { result, fallback } = await askGemini(sentence, env.GEMINI_API_KEY?.trim(), env.DB, now, fetcher);
+  const { result, fallback, failure } = await askGemini(sentence, env.GEMINI_API_KEY?.trim(), env.DB, now, fetcher);
   if (result) {
     return { places: result.places, departureAt: result.departureAt === null ? null : getDeparture(result.departureAt, now),
       status: 'needs_confirmation', parser: 'gemini' };
   }
   try {
-    return { ...parseSentence(body.sentence, now), parser: 'rules', fallback };
+    return { ...parseSentence(body.sentence, now), parser: 'rules', fallback, ...(failure && { failure }) };
   } catch (error) {
-    if (error instanceof RequestError) error.fallback = fallback;
+    if (error instanceof RequestError) Object.assign(error, { fallback, failure });
     throw error;
   }
 }

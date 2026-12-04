@@ -68,6 +68,7 @@ test('Gemini parses an explicitly requested sentence and uses the key in a heade
   assert.equal(calls.length, 1);
   const [{ url, init }] = calls;
   assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
+  assert.equal(init.redirect, 'manual');
   assert.equal(new Headers(init.headers).get('x-goog-api-key'), key);
   assert.ok(!init.body.includes(key));
   const body = JSON.parse(init.body);
@@ -109,7 +110,8 @@ test('Google quota errors and invented places fall back to rules', async t => {
     const worker = createWorker({ clock, fetcher: async () => replies[index] });
     const response = await worker.fetch(request({ sentence, parser: 'gemini' }), env);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ...ruleResult, parser: 'rules', fallback });
+    const failure = index === 0 ? { stage: 'upstream', status: 429 } : { stage: 'response' };
+    assert.deepEqual(await response.json(), { ...ruleResult, parser: 'rules', fallback, failure });
   }
 });
 

@@ -153,7 +153,8 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       } catch (error) {
         if (error instanceof RequestError) {
           return json({ error: { code: error.code, message: error.message,
-            ...(error.fallback && { fallback: error.fallback }) } }, error.status);
+            ...(error.fallback && { fallback: error.fallback }),
+            ...(error.failure && { failure: error.failure }) } }, error.status);
         }
         return json({ error: { code: 'internal_error', message: '後端暫時無法完成查詢。' } }, 500);
       }
