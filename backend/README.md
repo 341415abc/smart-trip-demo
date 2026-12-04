@@ -21,7 +21,7 @@ pnpm dev
 | 方法與路徑 | 輸入與用途 |
 |---|---|
 | GET /api/v1/health | 服務及環境基本狀態 |
-| POST /api/v1/parse | sentence 為中文行程，回傳 places 與 departureAt，再由使用者確認地點 |
+| POST /api/v1/parse | sentence 為中文行程，回傳 places 與 departureAt，再由使用者確認地點。parser 為 gemini 時使用 Gemini，無法使用時回退規則解析並回傳原因 |
 | POST /api/v1/plan | stops 是 2–5 筆 name、lat、lng，departureAt 可用含時區的 ISO 8601 時間或 null，mode 為 driving 或 walking。回傳候選路線、recommendation index、各路線的事件／警示／攝影機、改時間建議與資料來源狀態 |
 | POST /api/v1/plan | 傳入 dataMode 為 simulation，可重跑固定的臺北車站至士林夜市示範 |
 | GET /api/v1/traffic | 臺北車速和即時道路事件 |
@@ -33,6 +33,12 @@ pnpm dev
 路況從 TDX 取得，車程以道路路網估計。只有有效、能定位到路段的官方通報會要求避開。資料無法取得、過期及查無警示有不同狀態。匿名摘要只寫入查詢編號、時間、出發時間差、路線比較、推薦理由及來源狀態。
 
 Worker 共用 D1 內近期的公開 TDX 車速和道路事件快照，並依授權端點的限流時間減少重試。快取不包含 TDX 金鑰、權杖或使用者行程。過期道路事件僅供參考，不能作為封閉路段的判斷依據。
+
+## Gemini 行程解析
+
+在 [Google AI Studio](https://aistudio.google.com/apikey) 使用免費方案的專案建立金鑰。到 Cloudflare 的 Worker 設定，在 **Variables and Secrets** 新增型別為 **Secret**、名稱為 `GEMINI_API_KEY` 的變數，輸入金鑰並部署。本機可在 `backend/.dev.vars` 設定同名變數。`/api/v1/health` 的 `geminiConfigured` 只會顯示金鑰是否已設定。
+
+只有按「用 Gemini 解析」才會把一句話的內容送至 Google。請使用公開地標，並在規劃前確認地點與出發時間。系統以臺灣時間計算每日最多 30 次 Gemini API 呼叫。額度用完、金鑰未設定或模型無法使用時，規則解析仍可使用。
 
 ## 部署
 

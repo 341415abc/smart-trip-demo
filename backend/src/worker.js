@@ -1,7 +1,8 @@
-import { RequestError, getDeparture, parseSentence, readBounds, readJson, validateStops } from './input.js';
+import { RequestError, getDeparture, readBounds, readJson, validateStops } from './input.js';
 import { attachTraffic, cameraData, districtForPoint, inBounds, issueInBounds, scopeAlerts } from './catalog.js';
 import { demoData, demoStops } from './demo.js';
 import { getFeeds } from './feeds.js';
+import { parseItinerary } from './gemini.js';
 import { analyzeRoutes } from './planning.js';
 import { probeDetour, routeCandidates } from './routing.js';
 
@@ -136,10 +137,11 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       try {
         if (request.method === 'GET' && url.pathname === namespace + '/health') {
           return json({ status: 'ok', version: '1', database: Boolean(env.DB),
-            tdxConfigured: Boolean(env.TDX_CLIENT_ID && env.TDX_CLIENT_SECRET) });
+            tdxConfigured: Boolean(env.TDX_CLIENT_ID && env.TDX_CLIENT_SECRET),
+            geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()) });
         }
         if (request.method === 'POST' && url.pathname === namespace + '/parse') {
-          return json(parseSentence((await readJson(request)).sentence, now));
+          return json(await parseItinerary(await readJson(request), env, now, fetcher));
         }
         if (request.method === 'POST' && url.pathname === namespace + '/plan') {
           return json(await plan(await readJson(request), env, now));
@@ -149,7 +151,10 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
         }
         throw notFound();
       } catch (error) {
-        if (error instanceof RequestError) return json({ error: { code: error.code, message: error.message } }, error.status);
+        if (error instanceof RequestError) {
+          return json({ error: { code: error.code, message: error.message,
+            ...(error.fallback && { fallback: error.fallback }) } }, error.status);
+        }
         return json({ error: { code: 'internal_error', message: '後端暫時無法完成查詢。' } }, 500);
       }
     },

@@ -249,6 +249,8 @@
     .backend-inputs summary { cursor: pointer; font-weight: 750; }
     .backend-inputs textarea, .backend-inputs input { display: block; width: 100%; min-height: 42px; margin: 5px 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
     .backend-inputs textarea { min-height: 66px; resize: vertical; }
+    .backend-inputs .input-actions { flex-wrap: wrap; justify-content: flex-start; }
+    .backend-inputs .parsed-note { margin: 6px 0; }
     .flood-demo-launch { display: grid; gap: 6px; padding: 12px 14px; border-top: 1px solid var(--line); }
     .flood-demo-launch p { margin: 0; }
     .flood-demo-launch .btn { justify-self: start; }
@@ -444,7 +446,11 @@
                 <summary>一句話輸入行程</summary>
                 <label for="trip-sentence">用中文描述路線</label>
                 <textarea id="trip-sentence" maxlength="500" placeholder="從臺北車站出發，先去大稻埕，再到士林夜市"></textarea>
-                <button type="button" id="parse-trip-sentence" class="btn">帶入行程</button>
+                <p id="gemini-trip-note" class="parsed-note">Gemini 限年滿 18 歲使用，會把行程文字傳給 Google。請只填公開地標。若有私人地址，請選「帶入行程」。</p>
+                <div class="input-actions">
+                  <button type="button" id="parse-trip-sentence" class="btn">帶入行程</button>
+                  <button type="button" id="parse-trip-gemini" class="btn" aria-describedby="gemini-trip-note">用 Gemini 解析</button>
+                </div>
                 <p id="trip-sentence-status" class="live-feedback" role="status"></p>
               </details>
               <div>
@@ -1254,6 +1260,7 @@
         if (!response.ok || !data) {
           const error = new Error(data?.error?.message || '目前無法使用臺北市後端服務。');
           error.code = data?.error?.code;
+          error.fallback = data?.error?.fallback;
           throw error;
         }
         return data;
@@ -2399,6 +2406,10 @@
       const demoExit = $('close-flood-demo');
       const demoAlert = $('flood-demo-alert');
       const departureInput = $('trip-departure');
+      const sentenceInput = $('trip-sentence');
+      const sentenceStatus = $('trip-sentence-status');
+      const parseButton = $('parse-trip-sentence');
+      const geminiParseButton = $('parse-trip-gemini');
       const backendStatus = $('live-backend-status');
       const departureSuggestion = $('live-departure-suggestion');
       let floodDemoActive = false;
@@ -2767,16 +2778,35 @@
           : '已完成路線分析，匿名摘要暫時無法寫入。', plan.storage !== 'saved');
       }
 
-      async function importSentence() {
+      const geminiFallbackReasons = {
+        not_configured: 'Gemini 尚未啟用。',
+        unavailable: 'Gemini 暫時無法使用。',
+        private_input: '行程可能含有私人資訊。',
+        rate_limited: 'Gemini 暫時達到用量上限。',
+      };
+
+      function setParseBusy(busy) {
+        parseButton.disabled = geminiParseButton.disabled = busy;
+      }
+
+      function cancelSentenceImport() {
+        if (!parseController) return;
+        parseController.abort();
+        parseController = undefined;
+        setParseBusy(false);
+        setStatus(sentenceStatus);
+      }
+
+      async function importSentence(useGemini = false) {
         parseController?.abort();
         const controller = new AbortController();
         parseController = controller;
-        const button = $('parse-trip-sentence');
-        const status = $('trip-sentence-status');
-        button.disabled = true;
-        setStatus(status, '正在解析行程…');
+        setParseBusy(true);
+        setStatus(sentenceStatus, useGemini ? 'Gemini 正在解析行程…' : '正在解析行程…');
         try {
-          const reply = await backendApi.post('parse', { sentence: $('trip-sentence').value }, controller.signal);
+          const body = { sentence: sentenceInput.value };
+          if (useGemini) body.parser = 'gemini';
+          const reply = await backendApi.post('parse', body, controller.signal);
           if (controller.signal.aborted) return;
           for (const field of fields.splice(1, Math.max(0, fields.length - 2))) {
             field.controller?.abort();
@@ -2795,11 +2825,20 @@
           departureLimits();
           departureInput.value = reply.departureAt ? taipeiDate(reply.departureAt) : '';
           resetRoute();
-          setStatus(status, '已按順序帶入地點。請逐一搜尋並選取正確地點。');
+          let parsedStatus = '已按順序帶入地點。';
+          if (useGemini) parsedStatus = reply.parser === 'gemini' ? 'Gemini 已按順序帶入地點。'
+            : `${geminiFallbackReasons[reply.fallback] ?? ''}已使用一般解析帶入地點。`;
+          setStatus(sentenceStatus, parsedStatus + '請逐一搜尋並選取正確地點。');
         } catch (error) {
-          if (!controller.signal.aborted) setStatus(status, error.message, true);
+          if (!controller.signal.aborted) {
+            const reason = useGemini ? geminiFallbackReasons[error.fallback] ?? '' : '';
+            setStatus(sentenceStatus, reason + error.message, true);
+          }
         } finally {
-          if (parseController === controller) button.disabled = false;
+          if (parseController === controller) {
+            parseController = undefined;
+            setParseBusy(false);
+          }
         }
       }
 
@@ -2866,8 +2905,7 @@
 
       function openFloodDemo(focusAlert = false) {
         if (floodDemoActive) return;
-        parseController?.abort();
-        $('parse-trip-sentence').disabled = false;
+        cancelSentenceImport();
         resetRoute();
         floodDemoActive = true;
         demoStart.hidden = $('live-trip-form').hidden = true;
@@ -2922,7 +2960,9 @@
         departureLimits();
         departureInput.addEventListener('focus', departureLimits);
         departureInput.addEventListener('change', resetRoute);
-        $('parse-trip-sentence').addEventListener('click', importSentence);
+        sentenceInput.addEventListener('input', cancelSentenceImport);
+        parseButton.addEventListener('click', () => importSentence());
+        geminiParseButton.addEventListener('click', () => importSentence(true));
       }
       demoStart.addEventListener('click', () => openFloodDemo(true));
       demoExit.addEventListener('click', () => { resetRoute(); demoStart.focus(); });

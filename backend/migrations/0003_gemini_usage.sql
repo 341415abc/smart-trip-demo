@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS gemini_usage (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  day TEXT NOT NULL,
+  calls INTEGER NOT NULL
+);

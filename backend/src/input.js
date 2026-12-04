@@ -61,11 +61,15 @@ function parseNumber(word) {
   return digits.indexOf(normalized);
 }
 
-export function parseSentence(value, now) {
+export function getSentence(value) {
   if (typeof value !== 'string' || value.trim().length < 5 || value.length > 500) {
     throw new RequestError('請輸入一句包含起點及目的地的行程。');
   }
-  let sentence = value.normalize('NFKC').trim();
+  return value.normalize('NFKC').trim();
+}
+
+export function parseSentence(value, now) {
+  let sentence = getSentence(value);
   let departureAt = null;
   const timePattern = /^(今天|明天)?\s*(早上|上午|中午|下午|傍晚|晚上)?\s*([0-9零〇一二兩三四五六七八九十]{1,3})\s*(?:[:：]\s*(\d{2})|點\s*(半|[0-9零〇一二兩三四五六七八九十]{1,3}分)?)(?:\s*[，,、]\s*|\s*)/;
   const match = timePattern.exec(sentence);
