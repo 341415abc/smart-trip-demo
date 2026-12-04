@@ -2607,6 +2607,7 @@
         if (!aliases.size) return { sentence, tokens };
         const text = sentence.normalize('NFKC').replace(/\s+/gu, ' ');
         const compact = value => placeKey(value).replaceAll(' ', '');
+        const original = compact(text);
         const addresses = new Map(savedPlaces.map(place => [compact(place.address), place]));
         const pattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('台', '[台臺]');
         const terms = [
@@ -2622,7 +2623,7 @@
           const endsPlace = /^(?:$|[\s,，、。!?"」』→]|到|去|回|和|跟|與|出發|前往|經過|再|然後|接著|之後|最後|騎|開車|步行|走路|集合|附近|的|怎麼走|要多久)/u;
           if (!address && !(alias && startsPlace.test(text.slice(0, offset)) && endsPlace.test(text.slice(offset + match.length)))) return match;
           let token;
-          do { token = `地點Z${++sequence}X`; } while (text.toLowerCase().includes(token.toLowerCase()));
+          do { token = `地點Z${++sequence}X`; } while (original.includes(placeKey(token)));
           tokens.set(placeKey(token), { place: address ?? alias, original: match });
           return token;
         });
@@ -2630,9 +2631,15 @@
       }
 
       function restoreSavedPlace(value, tokens) {
-        const key = placeKey(value).replace(/^我的/u, '').replace(/^["「『]|["」』]$/gu, '');
+        const key = placeKey(value).replace(/^我的/u, '').replace(/^["「『]|["」』]$/gu, '').replaceAll(' ', '');
         const direct = tokens.get(key);
-        return direct?.place.name ?? value.replace(/地點Z\d+X/giu, token => tokens.get(placeKey(token))?.original ?? token);
+        return direct?.place.name ?? value.replace(/地點\s*Z\s*\d+\s*X/giu, token => tokens.get(placeKey(token).replaceAll(' ', ''))?.original ?? token);
+      }
+
+      function completeSavedPlaceRoute(places, tokens) {
+        const matches = places.map(place => Array.from(placeKey(place).matchAll(/地點\s*z\s*\d+\s*x/gu),
+          ([token]) => token.replaceAll(' ', '')).filter(key => tokens.has(key)));
+        return matches.every(place => place.length <= 1) && matches.flat().join(',') === [...tokens.keys()].join(',');
       }
 
       function updateFieldLabels() {
@@ -2979,6 +2986,7 @@
         unavailable: 'Gemini 暫時無法使用。',
         private_input: '行程可能含有私人資訊。',
         rate_limited: 'Gemini 暫時達到用量上限。',
+        missing_saved_places: 'Gemini 回傳的常用地點不完整。',
       };
 
       function setParseBusy(busy) {
@@ -3008,8 +3016,16 @@
         try {
           const body = { sentence };
           if (useGemini) body.parser = 'gemini';
-          const reply = await backendApi.post('parse', body, controller.signal);
+          let reply = await backendApi.post('parse', body, controller.signal);
           if (controller.signal.aborted) return;
+          if (tokens.size && reply.parser === 'gemini' && !completeSavedPlaceRoute(reply.places, tokens)) {
+            const rules = await backendApi.post('parse', { sentence }, controller.signal);
+            if (controller.signal.aborted) return;
+            reply = { ...rules, parser: 'rules', fallback: 'missing_saved_places' };
+          }
+          if (tokens.size && !completeSavedPlaceRoute(reply.places, tokens)) {
+            throw new Error('未能按順序帶入所有常用地點，請確認行程文字。');
+          }
           for (const field of fields.splice(1, Math.max(0, fields.length - 2))) {
             field.controller?.abort();
             field.row.remove();
