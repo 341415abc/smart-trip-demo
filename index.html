@@ -245,12 +245,24 @@
     #live-map-mode .live-route-panel .panel-header { border-bottom: 1px solid var(--line); }
     #live-trip-form { display: grid; gap: 12px; padding: 14px; }
     .backend-inputs { display: grid; gap: 8px; }
-    .backend-inputs details { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
-    .backend-inputs summary { cursor: pointer; font-weight: 750; }
+    .backend-inputs details, .saved-places-settings { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+    .backend-inputs summary, .saved-places-settings > summary { cursor: pointer; font-weight: 750; }
     .backend-inputs textarea, .backend-inputs input { display: block; width: 100%; min-height: 42px; margin: 5px 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
     .backend-inputs textarea { min-height: 66px; resize: vertical; }
     .backend-inputs .input-actions { flex-wrap: wrap; justify-content: flex-start; }
     .backend-inputs .parsed-note { margin: 6px 0; }
+    .saved-places-content { display: grid; gap: 8px; margin-top: 8px; }
+    .saved-place-editor { display: grid; gap: 4px; }
+    .saved-place-editor input { min-height: 44px; }
+    .saved-places-content .input-actions { flex-wrap: wrap; justify-content: flex-start; }
+    .saved-place-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .saved-place-list:empty { display: none; }
+    .saved-place-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 6px 8px; border-radius: 6px; background: #f3f8fc; }
+    .saved-place-list li > div:first-child { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+    .saved-place-list strong, .saved-place-list small { display: block; }
+    .saved-place-list small { color: #3a556d; }
+    .saved-place-actions { display: flex; gap: 10px; }
+    .saved-place-actions .link-btn { min-height: 36px; }
     .flood-demo-launch { display: grid; gap: 6px; padding: 12px 14px; border-top: 1px solid var(--line); }
     .flood-demo-launch p { margin: 0; }
     .flood-demo-launch .btn { justify-self: start; }
@@ -441,12 +453,33 @@
           </div>
           <form id="live-trip-form">
             <p class="live-help">輸入地標、車站或地址，搜尋後從結果選取地點。</p>
+            <details id="saved-places-settings" class="saved-places-settings">
+              <summary>常用地點設定</summary>
+              <div class="saved-places-content">
+                <p class="live-network-note">地址只存於這個瀏覽器。可在地點欄或行程句子使用別名，搜尋地點時會將對應地址傳給 Photon。</p>
+                <ul id="saved-place-list" class="saved-place-list" aria-label="已儲存的常用地點"></ul>
+                <div class="saved-place-editor">
+                  <label for="saved-place-name">地點別名</label>
+                  <input id="saved-place-name" type="text" maxlength="32" autocomplete="off" placeholder="例如 住家、學校、宿舍">
+                </div>
+                <div class="saved-place-editor">
+                  <label for="saved-place-address">地址</label>
+                  <input id="saved-place-address" type="text" maxlength="160" autocomplete="off" placeholder="輸入縣市、路名和門牌">
+                </div>
+                <div class="input-actions">
+                  <button id="saved-place-save" class="btn" type="button">儲存常用地點</button>
+                  <button id="saved-place-cancel" class="btn" type="button" hidden>取消編輯</button>
+                </div>
+                <p id="saved-place-status" class="live-feedback" role="status" hidden></p>
+              </div>
+            </details>
+            <datalist id="saved-place-names"></datalist>
             <div class="backend-inputs" id="backend-inputs" hidden>
               <details>
                 <summary>一句話輸入行程</summary>
-                <label for="trip-sentence">用中文描述路線</label>
+                <label for="trip-sentence">用中文描述路線或查詢常用地點</label>
                 <textarea id="trip-sentence" maxlength="500" placeholder="從臺北車站出發，先去大稻埕，再到士林夜市"></textarea>
-                <p id="gemini-trip-note" class="parsed-note">Gemini 限年滿 18 歲使用，會把行程文字傳給 Google。請只填公開地標。若有私人地址，請選「帶入行程」。</p>
+                <p id="gemini-trip-note" class="parsed-note">可輸入「學校在哪裡？」查詢已存地址。Gemini 限年滿 18 歲使用。行程文字會傳給 Google，請只使用公開地標或常用地點別名。解析時，已存地址留在這個瀏覽器。</p>
                 <div class="input-actions">
                   <button type="button" id="parse-trip-sentence" class="btn">帶入行程</button>
                   <button type="button" id="parse-trip-gemini" class="btn" aria-describedby="gemini-trip-note">用 Gemini 解析</button>
@@ -556,7 +589,7 @@
             <button class="link-btn live-remove-stop" type="button" hidden>移除</button>
           </div>
           <div class="live-input-line">
-            <input class="live-stop-input" type="text" maxlength="160" autocomplete="off" enterkeyhint="search">
+            <input class="live-stop-input" type="text" maxlength="160" list="saved-place-names" autocomplete="off" enterkeyhint="search">
             <button class="btn live-search" type="button">搜尋</button>
           </div>
           <p class="live-picked" hidden></p>
@@ -2434,11 +2467,172 @@
       const options = $('live-route-options');
       const legList = $('live-route-legs');
       const googleLink = $('live-google-link');
+      const savedPlacesKey = 'smart-trip.saved-places.v1';
+      const savedPlaceName = $('saved-place-name');
+      const savedPlaceAddress = $('saved-place-address');
+      const savedPlaceStatus = $('saved-place-status');
+      let savedPlaces = loadSavedPlaces();
+      let editingPlace = null;
 
       function setStatus(element, message = '', isError = false) {
         element.textContent = message;
         element.classList.toggle('error', isError);
         element.hidden = !message;
+      }
+
+      function placeKey(value) {
+        return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').replaceAll('臺', '台').toLowerCase();
+      }
+
+      function loadSavedPlaces() {
+        try {
+          const data = JSON.parse(localStorage.getItem(savedPlacesKey));
+          if (Array.isArray(data)) return data.filter(place => typeof place?.name === 'string' && place.name.trim()
+            && place.name.length <= 32 && typeof place.address === 'string' && place.address.trim() && place.address.length <= 160);
+        } catch { /* Storage may be disabled or cleared. */ }
+        return [];
+      }
+
+      function savedPlaceAliases() {
+        const aliases = new Map(savedPlaces.map(place => [placeKey(place.name), place]));
+        const homeNames = ['住家', '家裡', '家', '我家'];
+        const home = homeNames.map(name => aliases.get(name)).find(Boolean);
+        if (home) for (const name of homeNames) if (!aliases.has(name)) aliases.set(name, home);
+        for (const [name, place] of [...aliases]) {
+          const personalName = '我的' + name;
+          if (!aliases.has(personalName)) aliases.set(personalName, place);
+        }
+        return aliases;
+      }
+
+      function clearSavedPlaceEditor() {
+        editingPlace = null;
+        savedPlaceName.value = savedPlaceAddress.value = '';
+        $('saved-place-save').textContent = '儲存常用地點';
+        $('saved-place-cancel').hidden = true;
+      }
+
+      function renderSavedPlaces() {
+        $('saved-place-names').replaceChildren(...savedPlaces.map(({ name }) => {
+          const option = document.createElement('option');
+          option.value = name;
+          return option;
+        }));
+        $('saved-place-list').replaceChildren(...savedPlaces.map(place => {
+          const key = placeKey(place.name);
+          const row = document.createElement('li');
+          const details = document.createElement('div');
+          const title = document.createElement('strong');
+          const address = document.createElement('small');
+          title.textContent = place.name;
+          address.textContent = place.address;
+          details.append(title, address);
+          const actions = document.createElement('div');
+          actions.className = 'saved-place-actions';
+          for (const label of ['編輯', '刪除']) {
+            const button = document.createElement('button');
+            button.className = 'link-btn';
+            button.type = 'button';
+            button.textContent = label;
+            button.setAttribute('aria-label', label + place.name);
+            button.addEventListener('click', () => {
+              if (label === '編輯') {
+                editingPlace = key;
+                savedPlaceName.value = place.name;
+                savedPlaceAddress.value = place.address;
+                $('saved-place-save').textContent = '儲存修改';
+                $('saved-place-cancel').hidden = false;
+                setStatus(savedPlaceStatus);
+                savedPlaceName.focus();
+              } else if (persistSavedPlaces(loadSavedPlaces().filter(item => placeKey(item.name) !== key))) {
+                if (editingPlace === key) clearSavedPlaceEditor();
+                setStatus(savedPlaceStatus, `已刪除「${place.name}」。`);
+              }
+            });
+            actions.append(button);
+          }
+          row.append(details, actions);
+          return row;
+        }));
+      }
+
+      function persistSavedPlaces(places) {
+        try {
+          localStorage.setItem(savedPlacesKey, JSON.stringify(places));
+        } catch {
+          setStatus(savedPlaceStatus, '這個瀏覽器目前無法儲存常用地點。', true);
+          return false;
+        }
+        savedPlaces = places;
+        cancelSentenceImport();
+        renderSavedPlaces();
+        return true;
+      }
+
+      function savePlace() {
+        const name = savedPlaceName.value.trim();
+        const address = savedPlaceAddress.value.trim();
+        if (!name || name.length > 32 || !address || address.length > 160) {
+          setStatus(savedPlaceStatus, '請填寫名稱和地址。名稱最多 32 字，地址最多 160 字。', true);
+          return;
+        }
+        const places = loadSavedPlaces();
+        const key = placeKey(name);
+        if (key !== editingPlace && places.some(place => placeKey(place.name) === key)) {
+          setStatus(savedPlaceStatus, '這個名稱已經存在，可以點原地點的「編輯」。', true);
+          return;
+        }
+        const index = places.findIndex(place => placeKey(place.name) === editingPlace);
+        places.splice(index < 0 ? places.length : index, index < 0 ? 0 : 1, { name, address });
+        if (persistSavedPlaces(places)) {
+          clearSavedPlaceEditor();
+          setStatus(savedPlaceStatus, `已儲存「${name}」。`);
+        }
+      }
+
+      function answerSavedPlace(sentence, aliases) {
+        const text = placeKey(sentence).replace(/[?!。]+$/u, '').trim();
+        const question = /^(?:請問\s*|查一下\s*|告訴我\s*)?(.+?)\s*(?:的?地址(?:是什麼|在哪(?:裡|兒)?|是啥)?|在哪(?:裡|兒)?)$/u.exec(text);
+        const name = question?.[1]?.trim() ?? text;
+        const place = aliases.get(name);
+        if (place) return `${place.name}的地址是 ${place.address}`;
+        if (question && /^(?:我的|我家$|家裡$|住家$|學校$|宿舍$)/u.test(name) && !/從|去哪|路線/u.test(name)) {
+          return '這個地點還沒儲存。可以先到「常用地點」新增名稱和地址。';
+        }
+        return '';
+      }
+
+      function maskSavedPlaces(sentence, aliases) {
+        const tokens = new Map();
+        if (!aliases.size) return { sentence, tokens };
+        const text = sentence.normalize('NFKC').replace(/\s+/gu, ' ');
+        const compact = value => placeKey(value).replaceAll(' ', '');
+        const addresses = new Map(savedPlaces.map(place => [compact(place.address), place]));
+        const pattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('台', '[台臺]');
+        const terms = [
+          ...[...addresses.keys()].map(value => ({ value, regex: [...value].map(pattern).join('\\s*') })),
+          ...[...aliases.keys()].map(value => ({ value, regex: pattern(value) })),
+        ].sort((a, b) => b.value.length - a.value.length);
+        const matcher = new RegExp(terms.map(term => term.regex).join('|'), 'giu');
+        let sequence = 0;
+        const masked = text.replace(matcher, (match, offset) => {
+          const address = addresses.get(compact(match));
+          const alias = aliases.get(placeKey(match));
+          const startsPlace = /(?:^|[\s,，、。!?"「『→]|從|由|到|去|回|經|往|在|和|跟|與|路過|抵達)$/u;
+          const endsPlace = /^(?:$|[\s,，、。!?"」』→]|到|去|回|和|跟|與|出發|前往|經過|再|然後|接著|之後|最後|騎|開車|步行|走路|集合|附近|的|怎麼走|要多久)/u;
+          if (!address && !(alias && startsPlace.test(text.slice(0, offset)) && endsPlace.test(text.slice(offset + match.length)))) return match;
+          let token;
+          do { token = `地點Z${++sequence}X`; } while (text.toLowerCase().includes(token.toLowerCase()));
+          tokens.set(placeKey(token), { place: address ?? alias, original: match });
+          return token;
+        });
+        return { sentence: tokens.size ? masked : sentence, tokens };
+      }
+
+      function restoreSavedPlace(value, tokens) {
+        const key = placeKey(value).replace(/^我的/u, '').replace(/^["「『]|["」』]$/gu, '');
+        const direct = tokens.get(key);
+        return direct?.place.name ?? value.replace(/地點Z\d+X/giu, token => tokens.get(placeKey(token))?.original ?? token);
       }
 
       function updateFieldLabels() {
@@ -2515,7 +2709,8 @@
       }
 
       async function searchField(field) {
-        const query = field.input.value.trim();
+        const saved = savedPlaceAliases().get(placeKey(field.input.value));
+        const query = saved?.address ?? field.input.value.trim();
         if (query.length < 2) {
           setStatus(field.status, '請輸入至少 2 個字的地點或地址。', true);
           field.input.focus();
@@ -2542,7 +2737,8 @@
             const address = document.createElement('small');
             address.textContent = place.address;
             button.append(name, address);
-            button.addEventListener('click', () => choosePlace(field, place));
+            button.addEventListener('click', () => choosePlace(field, saved
+              ? { ...place, name: saved.name, address: place.address || saved.address, localAlias: true } : place));
             return button;
           });
           field.matches.replaceChildren(...buttons);
@@ -2790,21 +2986,27 @@
       }
 
       function cancelSentenceImport() {
-        if (!parseController) return;
-        parseController.abort();
+        parseController?.abort();
         parseController = undefined;
         setParseBusy(false);
         setStatus(sentenceStatus);
       }
 
       async function importSentence(useGemini = false) {
-        parseController?.abort();
+        cancelSentenceImport();
+        const aliases = savedPlaceAliases();
+        const answer = answerSavedPlace(sentenceInput.value, aliases);
+        if (answer) {
+          setStatus(sentenceStatus, answer);
+          return;
+        }
+        const { sentence, tokens } = maskSavedPlaces(sentenceInput.value, aliases);
         const controller = new AbortController();
         parseController = controller;
         setParseBusy(true);
         setStatus(sentenceStatus, useGemini ? 'Gemini 正在解析行程…' : '正在解析行程…');
         try {
-          const body = { sentence: sentenceInput.value };
+          const body = { sentence };
           if (useGemini) body.parser = 'gemini';
           const reply = await backendApi.post('parse', body, controller.signal);
           if (controller.signal.aborted) return;
@@ -2816,7 +3018,7 @@
           fields.forEach((field, index) => {
             field.controller?.abort();
             field.selection = null;
-            field.input.value = reply.places[index];
+            field.input.value = restoreSavedPlace(reply.places[index], tokens);
             field.picked.hidden = true;
             field.search.disabled = false;
             clearMatches(field);
@@ -2868,7 +3070,9 @@
           if (backendApi.enabled) {
             try {
               const plan = await backendApi.post('plan', {
-                stops: points.map(({ name, lat, lng }) => ({ name, lat, lng })), mode,
+                stops: points.map(({ name, lat, lng, localAlias }, index) => ({
+                  name: localAlias ? `地點 ${index + 1}` : name, lat, lng,
+                })), mode,
                 departureAt: departureInput.value ? departureInput.value + ':00+08:00' : null,
               }, controller.signal);
               if (controller.signal.aborted) return;
@@ -2950,6 +3154,25 @@
 
       addField(0, '例如 台北 101');
       addField(1, '例如 臺北市立動物園');
+      renderSavedPlaces();
+      $('saved-place-save').addEventListener('click', savePlace);
+      $('saved-place-cancel').addEventListener('click', () => {
+        clearSavedPlaceEditor();
+        setStatus(savedPlaceStatus);
+        savedPlaceName.focus();
+      });
+      for (const input of [savedPlaceName, savedPlaceAddress]) input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) {
+          event.preventDefault();
+          savePlace();
+        }
+      });
+      window.addEventListener('storage', event => {
+        if (event.key !== savedPlacesKey && event.key !== null) return;
+        savedPlaces = loadSavedPlaces();
+        cancelSentenceImport();
+        renderSavedPlaces();
+      });
       $('live-add-stop').addEventListener('click', () => {
         addField(fields.length - 1, '輸入景點或地址', true).input.focus();
         resetRoute();
