@@ -17,7 +17,7 @@ async function waitForSlot(db) {
           + 'WHERE upstream_locks.last_started_ms <= ? RETURNING last_started_ms',
         ).bind('routing', now, now - routingInterval).first();
       } catch {
-        // A D1 failure must not make the demo depend on unthrottled retries.
+        // Avoid unthrottled routing requests if the shared lock is unavailable.
         throw new RequestError('無法排程路線查詢，請稍後再試。', 503, 'routing_unavailable');
       }
       if (accepted) return;

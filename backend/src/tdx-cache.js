@@ -1,9 +1,7 @@
-const service = 'tdx-taipei-feeds-v1';
 const refreshMs = 120000;
 const staleMs = refreshMs + 300000;
 const leaseMs = 22000;
 const failureMs = 25000;
-const feedNames = ['traffic', 'incidents'];
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const acquireSql = 'INSERT INTO upstream_locks(service, last_started_ms) VALUES (?, ?) '
@@ -14,7 +12,7 @@ const snapshotSql = 'INSERT INTO tdx_feed_cache(service, snapshot, refresh_after
   + 'SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_locks WHERE service = ? AND last_started_ms = ?) '
   + 'ON CONFLICT(service) DO UPDATE SET snapshot=excluded.snapshot, refresh_after_ms=excluded.refresh_after_ms';
 
-function readSnapshot(db) {
+function readSnapshot(db, service) {
   return db.prepare('SELECT snapshot, refresh_after_ms FROM tdx_feed_cache WHERE service = ?').bind(service).first();
 }
 
@@ -46,13 +44,13 @@ function present(state, source, now, problem) {
   return missing(source, issue ?? failure('tdx_snapshot_expired'), current?.updatedAt);
 }
 
-function pair(snapshot, source, now, problem) {
-  return Object.fromEntries(feedNames.map(name => [name, present(snapshot?.[name], source, now, problem)]));
+function group(snapshot, sources, now, problem) {
+  return Object.fromEntries(Object.entries(sources).map(([name, source]) =>
+    [name, present(snapshot?.[name], source, now, problem)]));
 }
 
 function updateSnapshot(results, previous, now) {
-  return Object.fromEntries(feedNames.map(name => {
-    const result = results[name];
+  return Object.fromEntries(Object.entries(results).map(([name, result]) => {
     if (result.status !== 'unavailable') return [name, { data: result, fetchedAt: now }];
     const old = previous?.[name];
     const lastKnown = old?.data && now - old.fetchedAt <= staleMs ? { data: old.data, fetchedAt: old.fetchedAt } : {};
@@ -67,35 +65,35 @@ function retryAt(results, now) {
   return now + (feeds.some(result => result.status !== 'unavailable') ? refreshMs : failureMs);
 }
 
-export async function readSharedTdxFeeds(db, source, load) {
+export async function readSharedTdxFeeds(db, service, sources, load) {
   let previous;
   try {
-    let row = await readSnapshot(db);
+    let row = await readSnapshot(db, service);
     previous = publicSnapshot(row);
     let now = Date.now();
-    if (previous && row.refresh_after_ms > now) return pair(previous, source, now);
+    if (previous && row.refresh_after_ms > now) return group(previous, sources, now);
 
     const lease = now + leaseMs;
     const acquired = await db.prepare(acquireSql).bind(service, lease, now).first();
     if (!acquired) {
       // Existing data can be shown as stale while a different Worker refreshes it.
-      if (previous) return pair(previous, source, now, failure('tdx_refresh_pending'));
+      if (previous) return group(previous, sources, now, failure('tdx_refresh_pending'));
       for (let attempt = 0; attempt < 6; attempt++) {
         await pause(500);
-        row = await readSnapshot(db);
+        row = await readSnapshot(db, service);
         previous = publicSnapshot(row);
-        if (previous) return pair(previous, source, Date.now());
+        if (previous) return group(previous, sources, Date.now());
       }
-      return pair(null, source, Date.now(), failure('tdx_refresh_pending'));
+      return group(null, sources, Date.now(), failure('tdx_refresh_pending'));
     }
 
     // Read again so a prior refresh that finished between the read and lease is reused.
-    row = await readSnapshot(db);
+    row = await readSnapshot(db, service);
     previous = publicSnapshot(row);
     now = Date.now();
     if (previous && row.refresh_after_ms > now) {
-      await release(db, lease, row.refresh_after_ms);
-      return pair(previous, source, now);
+      await release(db, service, lease, row.refresh_after_ms);
+      return group(previous, sources, now);
     }
 
     const results = await load();
@@ -106,15 +104,15 @@ export async function readSharedTdxFeeds(db, source, load) {
       // A late writer must not replace the snapshot if its lease was already taken over.
       await db.prepare(snapshotSql).bind(service, JSON.stringify(snapshot), nextRefreshAt, service, lease).run();
     } finally {
-      await release(db, lease, nextRefreshAt);
+      await release(db, service, lease, nextRefreshAt);
     }
-    return pair(snapshot, source, completedAt);
+    return group(snapshot, sources, completedAt);
   } catch {
-    return pair(previous, source, Date.now(), failure('tdx_cache_unavailable'));
+    return group(previous, sources, Date.now(), failure('tdx_cache_unavailable'));
   }
 }
 
-async function release(db, lease, until) {
+async function release(db, service, lease, until) {
   await db.prepare('UPDATE upstream_locks SET last_started_ms = ? WHERE service = ? AND last_started_ms = ?')
     .bind(until, service, lease).run();
 }

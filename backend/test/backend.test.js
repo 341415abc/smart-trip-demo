@@ -3,8 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { districtForPoint } from '../src/catalog.js';
-import { demoStops } from '../src/demo.js';
-import routes from '../src/shilin-demo-routes.json' with { type: 'json' };
 import districts from '../src/taipei-districts.json' with { type: 'json' };
 import { getFeeds } from '../src/feeds.js';
 import { analyzeRoutes } from '../src/planning.js';
@@ -13,6 +11,25 @@ import { createWorker } from '../src/worker.js';
 const time = new Date('2026-11-30T13:00:00+08:00');
 const clock = () => time;
 const isoAt = hours => new Date(time.getTime() + hours * 3_600_000).toISOString();
+const stops = [
+  { name: '臺北車站', lat: 25.04867, lng: 121.51513 },
+  { name: '士林夜市', lat: 25.087808, lng: 121.523924 },
+];
+
+async function routeResponse() {
+  const start = [stops[0].lng, stops[0].lat];
+  const end = [stops[1].lng, stops[1].lat];
+  function route(distance, duration, via) {
+    return {
+      distance, duration, legs: [{ distance, duration }],
+      geometry: { type: 'LineString', coordinates: [start, via, end] },
+    };
+  }
+  return Response.json({
+    code: 'Ok',
+    routes: [route(4700, 660, [121.51853, 25.06853]), route(5100, 760, [121.523, 25.06853])],
+  });
+}
 
 function request(path, body, headers = {}) {
   return new Request('https://worker.example/api/v1/' + path, {
@@ -46,7 +63,7 @@ function source(items) {
 }
 
 test('Taipei locations and sentence parsing, including an explicit 24-hour window', async () => {
-  assert.ok(demoStops.every(stop => districtForPoint(stop.lat, stop.lng)));
+  assert.ok(stops.every(stop => districtForPoint(stop.lat, stop.lng)));
   assert.equal(districtForPoint(25.012, 121.465), null);
   const api = createWorker({ clock });
   const accepted = await api.fetch(request('parse', {
@@ -56,26 +73,25 @@ test('Taipei locations and sentence parsing, including an explicit 24-hour windo
   assert.deepEqual(await accepted.json(), {
     places: ['臺北車站', '大稻埕', '士林夜市'], departureAt: isoAt(19), status: 'needs_confirmation',
   });
-  const tooLate = await api.fetch(request('plan', { stops: demoStops, departureAt: isoAt(24.01) }));
+  const tooLate = await api.fetch(request('plan', { stops, departureAt: isoAt(24.01) }));
   assert.equal(tooLate.status, 422);
   assert.equal((await tooLate.json()).error.code, 'departure_outside_window');
 });
 
-test('backed simulation chooses the detour and writes only an anonymous summary', async () => {
+test('unsupported planning modes are rejected without upstream calls or writes', async () => {
   const { db, sqlite } = database();
   try {
-    const api = createWorker({ clock, fetcher: () => assert.fail('simulation must not use external data') });
-    const res = await api.fetch(request('plan', { dataMode: 'simulation', sentence: 'do not save me' }), { DB: db });
-    assert.equal(res.status, 200);
-    const plan = await res.json();
-    assert.equal(plan.storage, 'saved');
-    assert.deepEqual(plan.routes.map(route => route.blocked), [true, false]);
-    assert.equal(plan.recommendedIndex, 1);
-    const record = sqlite.prepare('SELECT * FROM plan_summaries WHERE id=?').get(plan.id);
-    assert.equal(record.data_mode, 'simulation');
-    const serialized = JSON.stringify(record);
-    assert.ok(!serialized.includes('do not save me') && !serialized.includes('25.04867'));
-    assert.equal(JSON.parse(record.route_summary)[1].recommended, true);
+    let calls = 0;
+    const upstream = () => { calls++; throw new Error('unexpected external call'); };
+    const api = createWorker({ clock, fetcher: upstream, feedLoader: upstream });
+    for (const dataMode of ['simulation', 'other', null]) {
+      const response = await api.fetch(request('plan', { stops, dataMode }), { DB: db });
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error.code, 'unsupported_data_mode');
+    }
+    assert.equal(calls, 0);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM plan_summaries').get().total, 0);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM upstream_locks').get().total, 0);
   } finally { sqlite.close(); }
 });
 
@@ -96,20 +112,25 @@ test('live backend contract matches city warnings, traffic incidents and a drier
     feedLoader: async () => ({
       traffic: source([]), incidents: source([incident]), alerts: source(alerts), forecast: source(forecast),
     }),
-    fetcher: async () => Response.json({
-      code: 'Ok', routes: routes.map(route => ({
-        distance: route.distance, duration: route.duration, legs: [{ distance: route.distance, duration: route.duration }],
-        geometry: { type: 'LineString', coordinates: route.path.map(([lat, lng]) => [lng, lat]) },
-      })),
-    }),
+    fetcher: routeResponse,
   });
-  const response = await api.fetch(request('plan', { stops: demoStops }));
-  assert.equal(response.status, 200);
-  const plan = await response.json();
-  assert.equal(plan.recommendedIndex, 1);
-  assert.ok(plan.routes[1].cameras.length > 0);
-  assert.deepEqual(plan.routes[1].alerts.map(alert => alert.type).sort(), ['flood', 'rain', 'typhoon']);
-  assert.equal(plan.suggestions[0].probability, 20);
+  const { db, sqlite } = database();
+  try {
+    const response = await api.fetch(request('plan', { stops, sentence: 'do not save me' }), { DB: db });
+    assert.equal(response.status, 200);
+    const plan = await response.json();
+    assert.equal(plan.dataMode, 'live');
+    assert.deepEqual(plan.routes.map(route => route.blocked), [true, false]);
+    assert.equal(plan.recommendedIndex, 1);
+    assert.ok(plan.routes[1].cameras.length > 0);
+    assert.deepEqual(plan.routes[1].alerts.map(alert => alert.type).sort(), ['flood', 'rain', 'typhoon']);
+    assert.equal(plan.suggestions[0].probability, 20);
+    assert.equal(plan.storage, 'saved');
+    const record = sqlite.prepare('SELECT * FROM plan_summaries WHERE id=?').get(plan.id);
+    assert.equal(record.data_mode, 'live');
+    assert.doesNotMatch(JSON.stringify(record), /do not save me|25\.04867|臺北車站|士林夜市/);
+    assert.equal(JSON.parse(record.route_summary)[1].recommended, true);
+  } finally { sqlite.close(); }
 });
 
 test('route traffic follows the selected road through a bend and ignores other roads', () => {
@@ -153,12 +174,19 @@ test('route traffic leaves gaps instead of connecting separated matches', () => 
 });
 
 test('alerts and storage failures are reported separately from a successful plan', async () => {
-  const api = createWorker({ clock });
+  const api = createWorker({
+    clock, fetcher: routeResponse,
+    feedLoader: async () => ({
+      traffic: source([]), incidents: source([]), alerts: { ...source([]), status: 'unavailable' }, forecast: source([]),
+    }),
+  });
   const forbidden = await api.fetch(request('health', undefined, { Origin: 'https://unrelated.example' }));
   assert.equal(forbidden.status, 403);
-  const plan = await api.fetch(request('plan', { dataMode: 'simulation' }));
+  const plan = await api.fetch(request('plan', { stops, dataMode: 'live' }));
   assert.equal(plan.status, 200);
-  assert.equal((await plan.json()).storage, 'unavailable');
+  const result = await plan.json();
+  assert.equal(result.storage, 'unavailable');
+  assert.equal(result.sources.alerts.status, 'unavailable');
 });
 
 test('TDX authorization uses a trimmed form and reports only the failure phase and HTTP status', async () => {
@@ -235,5 +263,50 @@ test('separate workers reuse a D1 snapshot without storing the TDX token', async
       const serialized = JSON.stringify(row);
       assert.ok(!serialized.includes('private-test-token') && !serialized.includes('private-test-secret'));
     }
+  } finally { sqlite.close(); }
+});
+
+test('regional traffic shares Taipei data, preserves SectionIDs and isolates provider failures', async () => {
+  const { db, sqlite } = database();
+  try {
+    const env = { DB: db, TDX_CLIENT_ID: 'test-client', TDX_CLIENT_SECRET: 'private-secret' };
+    const calls = [];
+    const fetcher = async (address, options) => {
+      const url = new URL(address);
+      calls.push(url.pathname);
+      if (url.pathname.endsWith('/token')) return Response.json({ access_token: 'private-tdx-token' });
+      assert.equal(url.hostname, 'tdx.transportdata.tw');
+      assert.equal(options.headers.Authorization, 'Bearer private-tdx-token');
+      if (url.pathname.endsWith('/LiveEvent/City/Taipei')) return Response.json({ LiveEvents: [] });
+      if (url.pathname.endsWith('/Highway')) return new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+      const id = url.pathname.endsWith('/Freeway') ? '0001' : 'L_2000100000020A';
+      return Response.json({ LiveTraffics: [
+        { SectionID: id, DataCollectTime: isoAt(-0.1), TravelSpeed: 21, CongestionLevel: '3' },
+        { SectionID: id, DataCollectTime: isoAt(0), TravelSpeed: '63', CongestionLevel: '2' },
+        { SectionID: 'expired', DataCollectTime: isoAt(-1), TravelSpeed: 40 },
+        { SectionID: 'invalid', DataCollectTime: isoAt(0), TravelSpeed: -99, CongestionLevel: '-1' },
+      ] });
+    };
+    const api = createWorker({ clock, fetcher });
+    for (const query of ['network=other', 'network=regional&url=https://example.org', 'network=regional&network=regional']) {
+      const response = await api.fetch(request('traffic?' + query), env);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).error.code, 'invalid_network');
+    }
+    assert.deepEqual(calls, []);
+    const first = await api.fetch(request('traffic?network=regional'), env);
+    assert.equal(first.status, 200);
+    const payload = await first.json();
+    assert.deepEqual(payload.networks.taipei.items, [['L_2000100000020A', 63, 2, time.getTime()]]);
+    assert.deepEqual(payload.networks.freeway.items, [['0001', 63, 2, time.getTime()]]);
+    assert.equal(payload.networks.highway.status, 'unavailable');
+    assert.equal(payload.networks.highway.failure.upstreamStatus, 429);
+    assert.equal(calls.length, 5);
+    const other = createWorker({ clock, fetcher: () => assert.fail('expected a shared snapshot') });
+    const second = await other.fetch(request('traffic?network=regional'), env);
+    assert.deepEqual(await second.json(), payload);
+    const records = sqlite.prepare('SELECT snapshot FROM tdx_feed_cache').all();
+    assert.equal(records.length, 2);
+    assert.doesNotMatch(JSON.stringify([payload, records]), /private-secret|private-tdx-token|paths|geometry|LinkIDs/);
   } finally { sqlite.close(); }
 });

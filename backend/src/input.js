@@ -116,7 +116,7 @@ export function validateStops(stops, districtForPoint) {
     if (typeof name !== 'string' || !name.trim() || name.length > 120
       || !Number.isFinite(lat) || !Number.isFinite(lng)) throw new RequestError('有地點尚未確認。');
     const district = districtForPoint(lat, lng);
-    if (!district) throw new RequestError('首版的起點、途經點和終點需位於臺北市。', 422, 'outside_taipei');
+    if (!district) throw new RequestError('完整路況與氣象分析目前僅支援所有停靠點都在臺北市的行程。', 422, 'outside_taipei');
     if (i > 0 && stops[i - 1].lat === lat && stops[i - 1].lng === lng) {
       throw new RequestError('相鄰的地點必須不同。');
     }

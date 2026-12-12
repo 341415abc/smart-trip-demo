@@ -1,7 +1,6 @@
 import { RequestError, getDeparture, readBounds, readJson, validateStops } from './input.js';
 import { attachTraffic, cameraData, districtForPoint, inBounds, issueInBounds, scopeAlerts } from './catalog.js';
-import { demoData, demoStops } from './demo.js';
-import { getFeeds } from './feeds.js';
+import { getFeeds, getRegionalTraffic } from './feeds.js';
 import { parseItinerary } from './gemini.js';
 import { analyzeRoutes } from './planning.js';
 import { probeDetour, routeCandidates } from './routing.js';
@@ -65,19 +64,18 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
   const dependencies = { fetcher };
 
   async function plan(body, env, now) {
-    const dataMode = body.dataMode ?? 'live';
-    if (!['live', 'simulation'].includes(dataMode)) throw new RequestError('無法辨識資料模式。');
-    const simulated = dataMode === 'simulation';
-    const mode = simulated ? 'driving' : body.mode ?? 'driving';
+    if (body.dataMode !== undefined && body.dataMode !== 'live') {
+      throw new RequestError('僅支援即時資料模式。', 400, 'unsupported_data_mode');
+    }
+    const mode = body.mode ?? 'driving';
     if (!['driving', 'walking'].includes(mode)) throw new RequestError('請選擇開車或步行。');
-    const departureAt = getDeparture(simulated ? null : body.departureAt, now);
-    const stops = simulated ? demoStops : validateStops(body.stops, districtForPoint);
-    const demo = simulated ? demoData(now) : null;
-    const [routes, feeds] = demo ? [demo.routes, demo.feeds] : await Promise.all([
+    const departureAt = getDeparture(body.departureAt, now);
+    const stops = validateStops(body.stops, districtForPoint);
+    const [routes, feeds] = await Promise.all([
       routeCandidates(stops, mode, env, dependencies), feedLoader(env, { ...dependencies, now }),
     ]);
     if (!routes.length) throw new RequestError('找不到這些地點之間的路線。', 422, 'no_route');
-    const cameras = demo ? demo.cameras : cameraData();
+    const cameras = cameraData();
     const input = {
       routes, stops, departureAt, now, districtForPoint,
       traffic: mode === 'driving' && feeds.traffic.status === 'ok' ? attachTraffic(feeds.traffic.items) : [],
@@ -86,7 +84,7 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       cameras: cameras.items,
     };
     let matched = analyzeRoutes(input);
-    if (!simulated && matched.recommendedIndex === null) {
+    if (matched.recommendedIndex === null) {
       const original = matched.routes.find(route => route.blocked);
       const incident = original?.incidents.find(item => item.mustAvoid && usableAt(item, departureAt));
       if (incident) {
@@ -96,7 +94,7 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       }
     }
     const result = {
-      ...matched, id: crypto.randomUUID(), dataMode, mode, departureAt, stops,
+      ...matched, id: crypto.randomUUID(), dataMode: 'live', mode, departureAt, stops,
       checkedAt: now.toISOString(), sources: feedMetadata({ ...feeds, cameras }),
     };
     result.storage = await persist(env.DB, result, now);
@@ -105,6 +103,12 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
 
   async function summaryEndpoint(url, env, now) {
     const bounds = readBounds(url.searchParams.get('bbox'));
+    if (url.pathname === namespace + '/traffic' && url.searchParams.has('network')) {
+      if (url.searchParams.get('network') !== 'regional' || url.searchParams.size !== 1) {
+        throw new RequestError('跨區路況只接受 network=regional。', 400, 'invalid_network');
+      }
+      return getRegionalTraffic(env, { ...dependencies, now });
+    }
     if (url.pathname === namespace + '/cctv') {
       const result = cameraData();
       return { ...result, items: result.items.filter(item => inBounds(item.lat, item.lng, bounds)) };

@@ -7,6 +7,8 @@ const NCDR = 'https://alerts.ncdr.nat.gov.tw';
 const MINUTE = 60000;
 const DAY = 24 * 60 * MINUTE;
 const TDX_SOURCE = '交通部 TDX／臺北市';
+const TAIPEI_FEEDS = { traffic: TDX_SOURCE, incidents: TDX_SOURCE };
+const ROAD_FEEDS = { freeway: '交通部高速公路局／TDX', highway: '交通部公路局／TDX' };
 const CWA_SOURCE = '中央氣象署';
 const FLOOD_SOURCE = '經濟部水利署／國家災害防救科技中心';
 const ALERT_SOURCE = '中央氣象署、經濟部水利署';
@@ -141,6 +143,9 @@ async function tdxJson(fetcher, env, context, path) {
   const token = await accessToken(fetcher, env, context);
   const url = new URL(`${TDX}/api/basic/${path}`);
   url.searchParams.set('$format', 'JSON');
+  if (path.startsWith('v2/Road/Traffic/Live/')) {
+    url.searchParams.set('$select', 'SectionID,TravelSpeed,CongestionLevel,DataCollectTime');
+  }
   try {
     const response = await read(fetcher, url, { headers: { Authorization: 'Bearer ' + token } });
     return await response.json();
@@ -164,22 +169,26 @@ function rows(payload, names) {
   throw new Error('上游回應缺少資料清單');
 }
 
-export function normalizeTdxTraffic(payload, now) {
+export function normalizeTdxTraffic(payload, now, source = TDX_SOURCE) {
   const sourceRows = rows(payload, ['LiveTraffics', 'Items', 'value']);
   const byId = new Map();
+  const timestamps = new Map();
   for (const value of sourceRows) {
-    const id = string(value.SectionID);
-    const observedAt = iso(value.DataCollectTime ?? value.UpdateTime);
+    const id = Number.isSafeInteger(value?.SectionID) ? String(value.SectionID) : string(value?.SectionID);
+    if (!id) continue;
+    const collected = value.DataCollectTime ?? value.UpdateTime;
+    if (!timestamps.has(collected)) timestamps.set(collected, iso(collected));
+    const observedAt = timestamps.get(collected);
     const speed = number(value.TravelSpeed);
     const level = number(value.CongestionLevel);
-    if (!id || !observedAt || Date.parse(observedAt) > now.getTime() + 2 * MINUTE) continue;
+    if (!observedAt || Date.parse(observedAt) > now.getTime() + 2 * MINUTE) continue;
     const item = { id, speed: speed != null && speed >= 0 && speed <= 200 ? speed : null, level: Number.isInteger(level) && level >= 1 && level <= 5 ? level : null, observedAt };
     if ((item.speed != null || item.level != null) && (!byId.has(id) || byId.get(id).observedAt < observedAt)) byId.set(id, item);
   }
   const updatedAt = latest([...byId.values()].map(item => item.observedAt)) ?? iso(payload.UpdateTime);
   const current = [...byId.values()].filter(item => now.getTime() - Date.parse(item.observedAt) <= 15 * MINUTE);
-  if (sourceRows.length && !current.length) return feed(TDX_SOURCE, updatedAt, [], 'stale');
-  return feed(TDX_SOURCE, updatedAt, current);
+  if (sourceRows.length && !current.length) return feed(source, updatedAt, [], 'stale');
+  return feed(source, updatedAt, current);
 }
 
 function coordinate(first, second) {
@@ -422,18 +431,50 @@ async function cwaForecast(fetcher, env, now) {
   }
 }
 
+function tdxGroup(env, context, service, sources, loads) {
+  const loadGroup = async load => Object.fromEntries(await Promise.all(Object.entries(loads)
+    .map(async ([name, fetchFeed]) => [name, await load(name, sources[name], fetchFeed)])));
+  if (typeof env.DB?.prepare === 'function' && env.TDX_CLIENT_ID?.trim() && env.TDX_CLIENT_SECRET?.trim()) {
+    return readSharedTdxFeeds(env.DB, service, sources, () => loadGroup((_, source, fetchFeed) =>
+      fetchFeed().catch(error => unavailable(source, error))));
+  }
+  return loadGroup((name, source, fetchFeed) => cached(context, 'tdx-' + name, source, 2 * MINUTE, fetchFeed));
+}
+
 function tdxFeeds(fetcher, env, context, now) {
-  const loads = {
+  return tdxGroup(env, context, 'tdx-taipei-feeds-v1', TAIPEI_FEEDS, {
     traffic: () => normalizeFeed(tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/City/Taipei'), normalizeTdxTraffic, now),
     incidents: () => normalizeFeed(tdxJson(fetcher, env, context, 'v1/Traffic/RoadEvent/LiveEvent/City/Taipei'), normalizeTdxEvents, now),
-  };
-  const loadPair = async load => Object.fromEntries(await Promise.all(Object.entries(loads)
-    .map(async ([name, fetchFeed]) => [name, await load(name, fetchFeed)])));
-  if (typeof env.DB?.prepare === 'function' && env.TDX_CLIENT_ID?.trim() && env.TDX_CLIENT_SECRET?.trim()) {
-    return readSharedTdxFeeds(env.DB, TDX_SOURCE, () => loadPair((_, fetchFeed) =>
-      fetchFeed().catch(error => unavailable(TDX_SOURCE, error))));
+  });
+}
+
+function compactTraffic(result) {
+  const items = result.items.map(({ id, speed, level, observedAt }) => [id, speed, level, Date.parse(observedAt)]);
+  return { ...result, items };
+}
+
+export async function getRegionalTraffic(env, { fetcher = fetch, now = new Date() } = {}) {
+  const context = cacheContext(env, fetcher);
+  const road = (network, source) => normalizeFeed(
+    tdxJson(fetcher, env, context, 'v2/Road/Traffic/Live/' + network),
+    payload => compactTraffic(normalizeTdxTraffic(payload, now, source)), now,
+  );
+  // Separate leases let a Taipei-only trip reuse its original snapshot without fetching the national networks.
+  const [{ traffic }, roads] = await Promise.all([
+    tdxFeeds(fetcher, env, context, now),
+    tdxGroup(env, context, 'tdx-road-feeds-v1', ROAD_FEEDS, {
+      freeway: () => road('Freeway', ROAD_FEEDS.freeway),
+      highway: () => road('Highway', ROAD_FEEDS.highway),
+    }),
+  ]);
+  const networks = { taipei: compactTraffic(traffic), ...roads };
+  const cutoff = now.getTime() - 15 * MINUTE;
+  for (const [key, result] of Object.entries(networks)) {
+    const items = result.status === 'ok' ? result.items.filter(row => row[3] >= cutoff) : [];
+    const status = result.status === 'ok' && !items.length ? 'stale' : result.status;
+    networks[key] = { ...result, items, status };
   }
-  return loadPair((name, fetchFeed) => cached(context, 'tdx-' + name, TDX_SOURCE, 2 * MINUTE, fetchFeed));
+  return { networks };
 }
 
 export async function getFeeds(env, { fetcher = fetch, now = new Date() } = {}) {
