@@ -421,8 +421,8 @@ function maskSavedPlaces(sentence, aliases) {
   const masked = text.replace(matcher, (match, offset) => {
     const address = addresses.get(compact(match));
     const alias = aliases.get(placeKey(match));
-    const startsPlace = /(?:^|[\s,，、。!?"「『→]|從|由|到|去|回|經|往|在|和|跟|與|路過|抵達)$/u;
-    const endsPlace = /^(?:$|[\s,，、。!?"」』→]|到|去|回|和|跟|與|出發|前往|經過|再|然後|接著|之後|最後|騎|開車|步行|走路|集合|附近|的|怎麼走|要多久)/u;
+    const startsPlace = /(?:^|[\s,，、。!?"「『→]|從|由|到|去|回|經|往|在|和|跟|與|路過|抵達|改成|換成|改為|換到|選|經過|導航)$/u;
+    const endsPlace = /^(?:$|[\s,，、。!?"」』→]|到|去|回|和|跟|與|出發|前往|經過|再|然後|接著|之後|最後|騎|開車|步行|走路|集合|附近|的|怎麼走|要多久|吧|好了|就好|謝謝)/u;
     if (!address && !(alias && startsPlace.test(text.slice(0, offset)) && endsPlace.test(text.slice(offset + match.length)))) return match;
     let token;
     do { token = `Z${++sequence}X`; } while (original.includes(placeKey(token)));

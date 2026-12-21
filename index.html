@@ -18,6 +18,7 @@
   <script defer src="./basemap.js"></script>
   <script defer src="./overlays.js"></script>
   <script defer src="./app.js"></script>
+  <script defer src="./voice.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -67,7 +68,10 @@
         <div class="form-section">
           <div class="section-head">
             <h1 id="planner-title">規劃行程</h1>
-            <button class="smart" data-dialog="sentence"><i data-icon="sparkles"></i>一句話規劃</button>
+            <div class="plan-inputs">
+              <button class="smart" data-dialog="sentence" aria-label="一句話規劃"><i data-icon="sparkles"></i>一句話<span>規劃</span></button>
+              <button class="voice-start" aria-haspopup="dialog" aria-controls="voice" aria-label="Gemini 語音導航"><i data-icon="mic"></i>語音導航</button>
+            </div>
           </div>
           <form id="live-trip-form" novalidate>
             <div class="travel" role="group" aria-label="交通方式">
@@ -91,7 +95,7 @@
           <div id="quick-list"></div>
         </section>
         <section id="results" class="subsection" aria-label="規劃結果" hidden>
-          <div class="section-head"><button id="edit-trip"><i data-icon="left"></i>編輯行程</button><button type="button" id="reset">清空行程</button></div>
+          <div class="section-head"><button id="edit-trip"><i data-icon="left"></i>編輯行程</button><button class="voice-start" aria-haspopup="dialog" aria-controls="voice"><i data-icon="mic"></i>語音導航</button><button type="button" id="reset">清空行程</button></div>
           <p id="trip-title"></p>
           <h2 tabindex="-1" id="live-route-summary" aria-live="polite"></h2>
           <div id="arrival"></div>
@@ -135,6 +139,31 @@
       <p class="live-field-message" role="status" hidden></p>
     </div>
   </template>
+  <dialog id="voice" aria-labelledby="voice-title" aria-describedby="voice-notice">
+    <h2 id="voice-title"><i data-icon="mic"></i>語音導航</h2>
+    <div class="voice-header">
+      <span id="voice-engine">Gemini</span>
+      <button id="voice-audio" type="button" aria-pressed="true">語音回覆開啟</button>
+    </div>
+    <div class="voice-card">
+      <p id="voice-transcript" hidden></p>
+      <p id="voice-response" role="status" aria-live="polite"></p>
+      <ol id="voice-stops" hidden></ol>
+      <div id="voice-options" hidden></div>
+    </div>
+    <a class="primary" id="voice-confirm" referrerpolicy="no-referrer" hidden><i data-icon="turn"></i>確認，開啟 Google 地圖導航</a>
+    <div class="voice-controls">
+      <button id="voice-mic" type="button" class="secondary"><i data-icon="mic"></i><span>開始說話</span></button>
+      <button id="voice-keyboard" type="button" aria-controls="voice-form" aria-expanded="false">鍵盤輸入</button>
+      <button id="voice-cancel" type="button">取消</button>
+    </div>
+    <form id="voice-form" hidden>
+      <input id="voice-text" maxlength="500" required autocomplete="off" aria-label="輸入導航需求" placeholder="帶我去台北 101" enterkeyhint="send">
+      <button type="submit" class="primary">送出</button>
+    </form>
+    <p id="voice-notice">請停妥後操作。瀏覽器可能將語音送往辨識服務，追問後會再聆聽一次。Gemini 限年滿 18 歲使用，會收到本次文字與行程脈絡。請用地標或常用別名。</p>
+    <p id="voice-handoff" hidden>Google 地圖會重新規劃路線，未比對本站警示。定位不可用或起點不在附近時，可能先顯示路線預覽。</p>
+  </dialog>
   <dialog id="sentence" aria-labelledby="sentence-heading">
     <h2 id="sentence-heading"><i data-icon="sparkles"></i>一句話規劃</h2>
     <label for="trip-sentence">告訴我想從哪裡出發、去哪裡</label>
@@ -184,6 +213,9 @@
     <h2 id="help-heading">使用說明與資料來源</h2>
     <h3>規劃與選點</h3>
     <p>輸入地點選取搜尋結果，或直接點地圖設定起點、終點與最多三個途經點。點定位按鈕時，瀏覽器會詢問位置權限。在 Google 地圖開啟時，Google 會依地點重新規劃路線。</p>
+    <h3>語音導航</h3>
+    <p>停妥後點「語音導航」，說「去台北 101」或「先去北車再去士林夜市」。按「繼續說」可修改行程，例如「最後改去中正紀念堂」。遇到同名地點時可說「第二個」。確認前不會開啟 Google 地圖。若沒說起點，Google 地圖會使用裝置的位置。</p>
+    <p>語音可用性依瀏覽器而定，也可以打字。語音由瀏覽器的辨識服務處理，本站不儲存錄音或對話。已存地點以代號交給 Gemini，需要定位時會用地址搜尋 Photon。關閉視窗即清除對話。</p>
     <h3>路況與警示範圍</h3>
     <p>規劃前可開啟臺北市路況與警示，或查看地圖內的道路攝影機。規劃後，圖層改為沿途資料。藍線代表所選路線，彩色路段可點開查看車速與量測時間。</p>
     <p>臺北市支援道路事件、豪雨、淹水及颱風警示與改時建議。跨市行程查詢部分國道、省道、臺北市路段和目前的豪雨特報。新北市區道路車速尚無資料。實際通行請以現場管制及官方公告為準。</p>

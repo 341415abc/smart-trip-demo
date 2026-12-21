@@ -29,6 +29,7 @@ const port = Number(process.env.SMART_TRIP_PORT || 8787);
 const origin = 'http://127.0.0.1:' + port;
 const resources = {
   '/app.js': ['../app.js', 'text/javascript; charset=utf-8'],
+  '/voice.js': ['../voice.js', 'text/javascript; charset=utf-8'],
   '/overlays.js': ['../overlays.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['../icons.js', 'text/javascript; charset=utf-8'],
   '/services.js': ['../services.js', 'text/javascript; charset=utf-8'],

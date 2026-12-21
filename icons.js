@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const iconPaths = {
+  mic: '<rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10v1.5a7 7 0 0 0 14 0V10M12 19v3M9 22h6"/>',
   route: '<circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18h9a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h9"/>',
   bookmark: '<path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.5L5 21V4.5a1 1 0 0 1 1-1Z"/>',
   history: '<path d="M3 5v5h5M3.6 10a8.7 8.7 0 1 1 1.1 7M12 7v5l3 2"/>',
