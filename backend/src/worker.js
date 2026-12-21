@@ -2,7 +2,7 @@ import { RequestError, getDeparture, readBounds, readJson, validateStops } from 
 import { attachTraffic, cameraData, districtForPoint, inBounds, issueInBounds, scopeAlerts } from './catalog.js';
 import { getFeeds, getRegionalTraffic } from './feeds.js';
 import { parseItinerary } from './gemini.js';
-import { analyzeRoutes } from './planning.js';
+import { analyzeRoutes, detourTarget } from './planning.js';
 import { probeDetour, routeCandidates } from './routing.js';
 
 const notFound = () => new RequestError('這個 API 路徑不存在。', 404, 'not_found');
@@ -69,6 +69,7 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
     }
     const mode = body.mode ?? 'driving';
     if (!['driving', 'walking'].includes(mode)) throw new RequestError('請選擇開車或步行。');
+    const started = Date.now();
     const departureAt = getDeparture(body.departureAt, now);
     const stops = validateStops(body.stops, districtForPoint);
     const [routes, feeds] = await Promise.all([
@@ -77,27 +78,38 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
     if (!routes.length) throw new RequestError('找不到這些地點之間的路線。', 422, 'no_route');
     const cameras = cameraData();
     const input = {
-      routes, stops, departureAt, now, districtForPoint,
+      routes, stops, departureAt, now, districtForPoint, mode,
       traffic: mode === 'driving' && feeds.traffic.status === 'ok' ? attachTraffic(feeds.traffic.items) : [],
       incidents: feeds.incidents.items.map(item => ({ ...item, mustAvoid: feeds.incidents.status === 'ok' && item.mustAvoid === true })),
-      alerts: scopeAlerts(feeds.alerts.items), forecast: feeds.forecast.status === 'ok' ? feeds.forecast.items : [],
+      alerts: feeds.alerts.status === 'ok' ? scopeAlerts(feeds.alerts.items.filter(item =>
+        !['unavailable', 'stale'].includes(feeds.alerts.sources?.[item.type]?.status))) : [],
+      forecast: feeds.forecast.status === 'ok' ? feeds.forecast.items : [],
       cameras: cameras.items,
     };
     let matched = analyzeRoutes(input);
-    if (matched.recommendedIndex === null) {
-      const original = matched.routes.find(route => route.blocked);
-      const incident = original?.incidents.find(item => item.mustAvoid && usableAt(item, departureAt));
-      if (incident) {
-        const detours = await probeDetour(stops, original, incident, mode, env, dependencies,
-          candidate => analyzeRoutes({ ...input, routes: [candidate] }).recommendedIndex !== null);
-        if (detours.length) matched = analyzeRoutes({ ...input, routes: [...routes, ...detours] });
-      }
+    const original = matched.routes[matched.recommendedIndex ?? 0];
+    const current = Math.abs(+new Date(departureAt) - +now) <= 60_000;
+    const target = detourTarget(original, stops, current);
+    if (target && (original.blocked || (original.weatherCoverage && Date.now() - started < 9000))) {
+      // Leave time to return the evaluated candidates before the client times out.
+      const probes = { ...dependencies, deadline: started + 19000 };
+      await probeDetour(stops, original, target, mode, env, probes, candidate => {
+        if (!original.blocked && (!candidate.steps.length || candidate.distance > original.distance * 2)) return false;
+        const revised = analyzeRoutes({ ...input, routes: [...routes, candidate] });
+        const alternative = revised.routes.at(-1);
+        if (revised.recommendedIndex !== routes.length || (!original.blocked && !alternative.weatherCoverage)) return false;
+        if (!original.blocked && alternative.alerts.some(a => !original.alerts.includes(a))) return false;
+        if (!original.blocked && alternative.alerts.length >= original.alerts.length
+          && !(alternative.congestionMeters != null && alternative.congestionMeters < original.congestionMeters)) return false;
+        matched = revised;
+        return true;
+      });
     }
     const result = {
       ...matched, id: crypto.randomUUID(), dataMode: 'live', mode, departureAt, stops,
       checkedAt: now.toISOString(), sources: feedMetadata({ ...feeds, cameras }),
     };
-    result.storage = await persist(env.DB, result, now);
+    result.storage = body.navigation === true ? 'skipped' : await persist(env.DB, result, now);
     return result;
   }
 

@@ -1,8 +1,7 @@
-import { createTrafficMatcher } from '../../route-traffic-match.mjs';
+import { createTrafficMatcher, estimateTraffic, rankRoutes } from '../../route-traffic-match.mjs';
 
 const CELL_SIZE = 500;
 const MAX_CONGESTION_AGE = 15 * 60_000;
-const TIE_SECONDS = 3 * 60;
 const LOOKAHEAD = 24 * 60 * 60_000;
 const TAIPEI = '臺北市';
 
@@ -206,7 +205,7 @@ function geometryHits(index, geometry, radius) {
 function activeAt(item, at) {
   const start = time(item.startsAt);
   const end = time(item.endsAt);
-  return (!Number.isFinite(start) || start <= at) && (!Number.isFinite(end) || at < end);
+  return (item.startsAt == null || start <= at) && (item.endsAt == null || at < end);
 }
 
 function asDistrict(value) {
@@ -215,10 +214,12 @@ function asDistrict(value) {
 
 function routeDistricts(path, stops, districtForPoint) {
   const names = new Set();
-  if (!districtForPoint) return names;
+  let covered = true;
+  if (!districtForPoint) return { names, covered };
   function add(lat, lng) {
     const name = asDistrict(districtForPoint(lat, lng));
     if (name && name !== TAIPEI) names.add(name);
+    else if (!name) covered = false;
   }
   add(...path[0]);
   let remaining = 160;
@@ -231,7 +232,7 @@ function routeDistricts(path, stops, districtForPoint) {
   }
   add(...path.at(-1));
   for (const stop of stops) if (validPoint([stop.lat, stop.lng])) add(stop.lat, stop.lng);
-  return names;
+  return { names, covered };
 }
 
 function alertHits(index, districts, item, geometry) {
@@ -272,8 +273,8 @@ function isFreshTraffic(item, checkedAt) {
   return age >= -120_000 && age <= MAX_CONGESTION_AGE;
 }
 
-function timeSuggestions(forecast, districts, route, at, checkedAt) {
-  if (!districts.size) return [];
+function routeForecast(forecast, districts, at, checkedAt) {
+  if (!districts.size) return { baseline: null };
   const latest = checkedAt + LOOKAHEAD;
   const rows = forecast.map(item => ({
     district: asDistrict(item.district), start: time(item.startsAt), end: time(item.endsAt), probability: item.probability,
@@ -288,9 +289,13 @@ function timeSuggestions(forecast, districts, route, at, checkedAt) {
     }
     return probabilities.size === districts.size ? Math.max(...probabilities.values()) : null;
   }
-  const baseline = probabilityAt(at);
-  if (baseline === null || baseline === 0) return [];
   const times = new Set(rows.map(row => row.start).filter(start => checkedAt <= start && start <= latest && start !== at));
+  return { baseline: probabilityAt(at), times, probabilityAt };
+}
+
+function timeSuggestions(route, at) {
+  const { baseline, times, probabilityAt } = route.forecast;
+  if (baseline === null || baseline === 0) return [];
   let best = null;
   for (const instant of times) {
     if (route.alerts.some(alert => activeAt(alert, instant))
@@ -307,18 +312,59 @@ function timeSuggestions(forecast, districts, route, at, checkedAt) {
   }] : [];
 }
 
+// Only probe a bypass when a specific affected stretch can be located.
+// The probe is a routing hint. Its entire path is scored again before use.
+export function detourTarget(route, stops, useCurrentTraffic = true) {
+  if (route.blocked) return route.incidents.find(isObstacle);
+  for (const alert of route.alerts) {
+    if (alert.type !== 'rain' && alert.type !== 'flood') continue;
+    const geometry = prepareGeometry(alert.geometry);
+    if (geometry?.points?.length === 1) {
+      const [[x, y]] = geometry.points;
+      return { lat: y / 111195 + 25, lng: x / 101000 + 121.5 };
+    }
+    if (!geometry?.polygons?.length) continue;
+    const affected = point => geometry.polygons.some(([outer, ...holes]) =>
+      ringContains(outer, point) && !holes.some(ring => ringContains(ring, point)));
+    // Driving around an alert that covers the origin or destination is impossible.
+    if (stops.some(p => affected(project([p.lat, p.lng])))) continue;
+    const sample = [];
+    for (let i = 1; i < route.path.length; i += Math.max(1, Math.ceil(route.path.length / 64))) {
+      if (affected(project(route.path[i]))) sample.push(route.path[i]);
+    }
+    if (sample.length) {
+      const [lat, lng] = sample[Math.floor(sample.length / 2)];
+      return { lat, lng, radiusM: 450 };
+    }
+  }
+  if (!useCurrentTraffic || !(route.congestionMeters > 0)) return null;
+  const affected = route.traffic.filter(item => item.level >= 4 || item.speed === 0).flatMap(item => item.paths);
+  let target, longest = 0;
+  for (const path of affected) {
+    const [x, y] = project(path[0]);
+    const [u, v] = project(path.at(-1));
+    const length = Math.hypot(u - x, v - y);
+    if (length <= longest) continue;
+    longest = length;
+    const [lat, lng] = path.length === 2 ? mix(path[0], path[1], .5) : path[Math.floor(path.length / 2)];
+    target = { lat, lng };
+  }
+  return target;
+}
+
 export function analyzeRoutes({
-  routes = [], traffic = [], incidents = [], cameras = [], alerts = [], forecast = [], stops = [], departureAt, now, districtForPoint,
+  routes = [], traffic = [], incidents = [], cameras = [], alerts = [], forecast = [], stops = [], departureAt, now, districtForPoint, mode = 'driving',
 }) {
   const checkedAt = time(now);
   const at = time(departureAt);
-  const useCurrentTraffic = at <= checkedAt + 60_000;
-  const freshTraffic = traffic.filter(item => isFreshTraffic(item, checkedAt));
+  const useCurrentTraffic = mode === 'driving' && Math.abs(at - checkedAt) <= 60_000;
+  const freshTraffic = mode === 'driving' ? traffic.filter(item => isFreshTraffic(item, checkedAt)) : [];
   const alertAreas = alerts.map(item => ({ item, geometry: prepareGeometry(item.geometry) }));
   const incidentAreas = incidents.map(item => ({ item, geometry: prepareGeometry(item.geometry) }));
   const routeContext = routes.map(route => {
     const index = makeIndex(route.path);
-    const districts = routeDistricts(route.path, stops, districtForPoint);
+    const { names: districts, covered } = routeDistricts(route.path, stops, districtForPoint);
+    const prediction = covered ? routeForecast(forecast, districts, at, checkedAt) : { baseline: null };
     const allIncidents = incidentAreas.filter(({ item, geometry }) => incidentHits(index, item, geometry)).map(({ item }) => item);
     const allAlerts = alertAreas.filter(({ item, geometry }) => alertHits(index, districts, item, geometry)).map(({ item }) => item);
     const incidentHitsAtDeparture = allIncidents.filter(item => activeAt(item, at));
@@ -333,32 +379,22 @@ export function analyzeRoutes({
     }
     const obstacle = incidentHitsAtDeparture.find(isObstacle);
     return {
-      districts, incidents: allIncidents, alerts: allAlerts,
+      forecast: prediction, incidents: allIncidents, alerts: allAlerts,
       route: {
-        ...route, blocked: Boolean(obstacle), estimatedDuration: route.duration,
+        ...route, blocked: Boolean(obstacle), ...estimateTraffic(route, trafficHits, useCurrentTraffic),
+        rainProbability: prediction.baseline, weatherCoverage: covered,
         reason: obstacle ? `須避開官方通報路段（${obstacle.title}）。` : '可比較的候選路線。',
-        congestionCount: trafficHits.filter(item => item.level >= 4).length,
         traffic: trafficHits, trafficAligned: true,
         incidents: incidentHitsAtDeparture, cameras: routeCameras(index, cameras), alerts: alertHitsAtDeparture,
       },
     };
   });
-  const ranked = routeContext.map(({ route }, index) => ({ route, index }))
-    .filter(({ route }) => !route.blocked).sort((a, b) => a.route.estimatedDuration - b.route.estimatedDuration);
-  const fastest = ranked[0];
-  let preferred = fastest;
-  if (fastest) {
-    const comparable = ranked.filter(({ route }) => route.estimatedDuration <= fastest.route.estimatedDuration + TIE_SECONDS);
-    if (useCurrentTraffic && comparable.every(({ route }) => route.traffic.some(item => item.level != null))) {
-      preferred = comparable.reduce((best, item) => item.route.congestionCount < best.route.congestionCount ? item : best, fastest);
-    }
-    const comparison = preferred === fastest ? '預估車程最短。' : '與最快路線相差在 3 分鐘內，沿途觀測到的嚴重壅塞較少。';
-    preferred.route.reason = `比對目前已取得的道路通報後，${comparison}`;
-  }
-  const selected = routeContext[preferred?.index ?? 0];
+  const results = routeContext.map(({ route }) => route);
+  const { recommendedIndex, reason } = rankRoutes(results, useCurrentTraffic);
+  if (recommendedIndex !== null) results[recommendedIndex].reason = reason;
+  const selected = routeContext[recommendedIndex ?? 0];
   return {
-    routes: routeContext.map(({ route }) => route),
-    recommendedIndex: preferred?.index ?? null,
-    suggestions: selected ? timeSuggestions(forecast, selected.districts, selected, at, checkedAt) : [],
+    routes: results, recommendedIndex,
+    suggestions: selected ? timeSuggestions(selected, at) : [],
   };
 }

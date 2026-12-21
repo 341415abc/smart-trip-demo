@@ -11,14 +11,17 @@
   <link rel="preconnect" href="https://wmts.nlsc.gov.tw">
   <link rel="preconnect" href="https://tiles.openfreemap.org">
   <link rel="stylesheet" href="./leaflet/leaflet.css">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=nav1">
   <script defer src="./leaflet/leaflet.js"></script>
-  <script defer src="./icons.js"></script>
-  <script defer src="./services.js"></script>
+  <script defer src="./icons.js?v=nav1"></script>
+  <script defer src="./services.js?v=nav1"></script>
   <script defer src="./basemap.js"></script>
-  <script defer src="./overlays.js"></script>
-  <script defer src="./app.js"></script>
-  <script defer src="./voice.js"></script>
+  <script defer src="./regional-nav.js"></script>
+  <script defer src="./overlays.js?v=nav1"></script>
+  <script defer src="./guidance.js"></script>
+  <script defer src="./app.js?v=nav1"></script>
+  <script defer src="./navigation.js"></script>
+  <script defer src="./voice.js?v=nav1"></script>
 </head>
 <body>
   <header class="topbar">
@@ -65,6 +68,25 @@
     <section id="planner" aria-labelledby="planner-title">
       <button id="sheet-grip" type="button" aria-label="收合路線規劃" aria-expanded="true"><span></span></button>
       <div id="planner-body">
+        <section id="guidance" aria-label="站內導航" hidden>
+          <div class="turn-card">
+            <span id="nav-symbol" aria-hidden="true"></span>
+            <div><small id="nav-distance"></small><h2 id="nav-turn" tabindex="-1" aria-live="polite"></h2></div>
+            <button id="nav-audio" type="button" aria-pressed="true" aria-label="語音提示"></button>
+          </div>
+          <div class="nav-body">
+            <div class="nav-state"><strong id="nav-time"></strong><span id="nav-gps"></span></div>
+            <div id="nav-eta"></div>
+            <progress id="nav-progress" max="1" value="0" aria-label="已行駛比例"></progress>
+            <p id="nav-message" role="status" hidden></p>
+            <div class="nav-controls">
+              <button id="nav-follow"><i data-icon="locate"></i><span>跟隨定位</span></button>
+              <button id="nav-details"><i data-icon="layers"></i>沿途資訊</button>
+              <button id="nav-end">結束導航</button>
+            </div>
+            <button class="secondary" id="nav-retry" hidden>重新定位</button>
+          </div>
+        </section>
         <div class="form-section">
           <div class="section-head">
             <h1 id="planner-title">規劃行程</h1>
@@ -99,8 +121,10 @@
           <p id="trip-title"></p>
           <h2 tabindex="-1" id="live-route-summary" aria-live="polite"></h2>
           <div id="arrival"></div>
+          <button class="primary" id="nav-start"><i data-icon="turn"></i><span>開始導航</span></button>
           <div id="live-route-options" aria-label="候選路線"></div>
           <p id="live-route-note" class="feedback" hidden></p>
+          <p id="nav-coverage" class="feedback" hidden></p>
           <div id="live-departure-suggestion" class="feedback" hidden></div>
           <div id="route-feed-summary" hidden>
             <div class="section-head"><h3>沿途資訊</h3><button id="route-layer-refresh" type="button"><i data-icon="refresh"></i>更新</button></div>
@@ -119,7 +143,7 @@
             </details>
           </div>
           <details><summary><i data-icon="route"></i>分段行程<i data-icon="down"></i></summary><ol id="live-route-legs"></ol></details>
-          <a class="primary" id="live-google-link" target="_blank" rel="noopener noreferrer" hidden>在 Google 地圖開啟<i data-icon="external"></i></a>
+          <details id="nav-turns"><summary><i data-icon="turn"></i>逐步路線指引<i data-icon="down"></i></summary><ol id="nav-list"></ol></details>
         </section>
       </div>
       <button id="collapse" class="icon-button" aria-label="收合行程面板" aria-expanded="true"><i data-icon="left"></i></button>
@@ -151,7 +175,7 @@
       <ol id="voice-stops" hidden></ol>
       <div id="voice-options" hidden></div>
     </div>
-    <a class="primary" id="voice-confirm" referrerpolicy="no-referrer" hidden><i data-icon="turn"></i>確認，開啟 Google 地圖導航</a>
+    <button type="button" class="primary" id="voice-confirm" hidden><i data-icon="turn"></i>確認，開始站內導航</button>
     <div class="voice-controls">
       <button id="voice-mic" type="button" class="secondary"><i data-icon="mic"></i><span>開始說話</span></button>
       <button id="voice-keyboard" type="button" aria-controls="voice-form" aria-expanded="false">鍵盤輸入</button>
@@ -162,7 +186,7 @@
       <button type="submit" class="primary">送出</button>
     </form>
     <p id="voice-notice">請停妥後操作。瀏覽器可能將語音送往辨識服務，追問後會再聆聽一次。Gemini 限年滿 18 歲使用，會收到本次文字與行程脈絡。請用地標或常用別名。</p>
-    <p id="voice-handoff" hidden>Google 地圖會重新規劃路線，未比對本站警示。定位不可用或起點不在附近時，可能先顯示路線預覽。</p>
+    <p id="voice-handoff" hidden>智慧出遊會使用定位，依可取得的路況和天氣比較路線。請保持網頁開啟，以現場標誌與管制為準。</p>
   </dialog>
   <dialog id="sentence" aria-labelledby="sentence-heading">
     <h2 id="sentence-heading"><i data-icon="sparkles"></i>一句話規劃</h2>
@@ -212,15 +236,15 @@
   <dialog id="help" aria-labelledby="help-heading">
     <h2 id="help-heading">使用說明與資料來源</h2>
     <h3>規劃與選點</h3>
-    <p>輸入地點選取搜尋結果，或直接點地圖設定起點、終點與最多三個途經點。點定位按鈕時，瀏覽器會詢問位置權限。在 Google 地圖開啟時，Google 會依地點重新規劃路線。</p>
+    <p>輸入地點選取搜尋結果，或直接點地圖設定起點、終點與最多三個途經點。點定位按鈕時，瀏覽器會詢問位置權限。按「開始導航」會留在此地圖，使用裝置定位顯示下一步與剩餘路程。請讓網頁停留在前景，定位精度不足時指引會暫停。</p>
     <h3>語音導航</h3>
-    <p>停妥後點「語音導航」，說「去台北 101」或「先去北車再去士林夜市」。按「繼續說」可修改行程，例如「最後改去中正紀念堂」。遇到同名地點時可說「第二個」。確認前不會開啟 Google 地圖。若沒說起點，Google 地圖會使用裝置的位置。</p>
+    <p>停妥後點「語音導航」，說「去台北 101」或「先去北車再去士林夜市」。按「繼續說」可修改行程，例如「最後改去中正紀念堂」。遇到同名地點時可說「第二個」。確認後直接在本站導航。未指定起點時會使用目前位置。偏離路線後會重新規劃。定位穩定、網頁在前景時，約每兩分鐘會從目前位置比對路況和警示，必要時自動改道。沒有較佳替代路線時仍須留意官方公告。</p>
     <p>語音可用性依瀏覽器而定，也可以打字。語音由瀏覽器的辨識服務處理，本站不儲存錄音或對話。已存地點以代號交給 Gemini，需要定位時會用地址搜尋 Photon。關閉視窗即清除對話。</p>
     <h3>路況與警示範圍</h3>
     <p>規劃前可開啟臺北市路況與警示，或查看地圖內的道路攝影機。規劃後，圖層改為沿途資料。藍線代表所選路線，彩色路段可點開查看車速與量測時間。</p>
     <p>臺北市支援道路事件、豪雨、淹水及颱風警示與改時建議。跨市行程查詢部分國道、省道、臺北市路段和目前的豪雨特報。新北市區道路車速尚無資料。實際通行請以現場管制及官方公告為準。</p>
     <h3>資料與隱私</h3>
-    <p>搜尋文字交由 <a href="https://photon.komoot.io/">Photon</a> 處理，路線座標交由 <a href="https://routing.openstreetmap.de/">FOSSGIS OSRM</a> 計算。常用地點留在目前的瀏覽器，最近行程限此分頁。伺服器儲存匿名規劃摘要。</p>
+    <p>搜尋文字交由 <a href="https://photon.komoot.io/">Photon</a> 處理，導航時會將目前位置和未到達的停靠點交由本站後端及 <a href="https://routing.openstreetmap.de/">FOSSGIS OSRM</a> 計算。常用地點留在目前的瀏覽器，最近行程限此分頁。一般規劃會儲存匿名摘要，導航期間的重新規劃不寫入行程摘要。</p>
     <p>交通資料來自 <a href="https://tdx.transportdata.tw/">交通部 TDX</a>、<a href="https://data.gov.tw/dataset/37665">高速公路局</a>、<a href="https://data.gov.tw/dataset/29817">公路局</a>、臺北市、<a href="https://data.ntpc.gov.tw/datasets/157501bf-f1cd-4838-92a7-612770351e43">新北市</a>與基隆市政府。氣象與水情資料來自<a href="https://www.cwa.gov.tw/">中央氣象署</a>、水利署、國家災害防救科技中心。適用<a href="https://data.gov.tw/license">政府資料開放授權條款第 1 版</a>。</p>
     <p>臺北市目前天氣估計由 <a href="https://open-meteo.com/">Open-Meteo</a> 提供，採 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> 授權。</p>
     <details><summary>地點影像授權<i data-icon="down"></i></summary><div id="credits"></div></details>

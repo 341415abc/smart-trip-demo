@@ -171,11 +171,15 @@ const liveServices = (() => {
 
     const url = new URL(`${router}/${profile}/route/v1/driving/${coords}`);
     url.search = new URLSearchParams({
-      geometries: 'geojson', overview: 'full', steps: 'false', generate_hints: 'false',
+      geometries: 'geojson', overview: 'full', steps: 'true', generate_hints: 'false',
       alternatives: points.length === 2 ? '2' : 'false',
       radiuses: points.map(() => mode === 'walking' ? '500' : '800').join(';'),
     });
-    const { data, ok } = await requestJSON(url, routeService, signal);
+    const [{ data, ok }, instructions] = await Promise.all([
+      requestJSON(url, routeService, signal),
+      import('./route-steps.js').catch(() => null),
+    ]);
+    signal?.throwIfAborted();
     if (data?.code === 'NoRoute') return setCache(cache, key, []);
     if (data?.code === 'NoSegment') {
       const unmatched = new Set();
@@ -206,6 +210,7 @@ const liveServices = (() => {
       duration: item.duration,
       path: item.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
       legs: item.legs.map(({ distance, duration }) => ({ distance, duration })),
+      steps: instructions?.routeSteps(item) ?? [],
       waypoints,
     })));
   }

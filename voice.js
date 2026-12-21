@@ -19,6 +19,7 @@
   const aliases = new Map();
   const resolved = new Map();
   let route;
+  let target;
   let choices;
   let controller;
   let listener;
@@ -31,7 +32,7 @@
 
   function resetTarget() {
     confirm.hidden = $('voice-handoff').hidden = true;
-    confirm.removeAttribute('href');
+    target = null;
     stops.hidden = options.hidden = true;
     stops.replaceChildren();
     options.replaceChildren();
@@ -261,21 +262,20 @@
   }
 
   function renderTarget(points) {
-    const coord = p => p.lat + ',' + p.lng;
     const names = [route.origin, ...route.places];
     const labels = points.map((point, i) => {
       const alias = aliases.get(names[i].toUpperCase());
       const label = point ? alias?.name || point.name : '目前位置';
       const item = node('li');
       const kind = i === 0 ? '起點' : i === points.length - 1 ? '終點' : '途經';
-      item.append(node('span', kind), placeCopy(label, point?.address || '由 Google 地圖定位'));
+      item.append(node('span', kind), placeCopy(label, point?.address || '由智慧出遊取得目前位置'));
       stops.append(item);
       return label;
     });
-    const params = new URLSearchParams({ api: '1', destination: coord(points.at(-1)), travelmode: route.mode, dir_action: 'navigate' });
-    if (points[0]) params.set('origin', coord(points[0]));
-    if (points.length > 2) params.set('waypoints', points.slice(1, -1).map(coord).join('|'));
-    confirm.href = 'https://www.google.com/maps/dir/?' + params;
+    target = points.map((point, i) => {
+      const saved = aliases.get(names[i].toUpperCase());
+      return saved ? { ...point, name: saved.name, localAlias: true } : point;
+    });
     confirm.hidden = $('voice-handoff').hidden = stops.hidden = false;
     const travel = route.mode === 'walking' ? '步行' : '開車';
     const description = '從' + labels[0] + '出發，' + (labels.length > 2 ? '經過' + labels.slice(1, -1).join('、') + '，' : '')
@@ -401,7 +401,14 @@
     submit(sentence, false);
   });
   $('voice-cancel').addEventListener('click', () => dialog.close());
-  confirm.addEventListener('click', () => { stopAudio(); dialog.close(); });
+  confirm.addEventListener('click', () => {
+    if (!target || confirm.hidden) return;
+    const points = target;
+    const travel = route.mode;
+    stopAudio();
+    dialog.close();
+    window.tripNavigation.begin(points, travel, readAloud);
+  });
   dialog.addEventListener('close', () => { if (!dialog.open) cleanup(); });
   document.addEventListener('visibilitychange', () => { if (dialog.open && document.hidden) dialog.close(); });
   window.addEventListener('pagehide', () => { if (dialog.open) dialog.close(); cleanup(); });

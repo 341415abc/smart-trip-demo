@@ -85,7 +85,7 @@ const liveRouteOverlays = (() => {
   function getTrafficMatcher() {
     if (!trafficMatcher) {
       const path = currentPath;
-      trafficMatcher = import('./route-traffic-match.mjs')
+      trafficMatcher = import('./route-traffic-match.mjs?v=nav1')
         .then(({ createTrafficMatcher }) => createTrafficMatcher(path))
         .catch(() => {
           if (currentPath === path) trafficMatcher = undefined;
@@ -202,7 +202,7 @@ const liveRouteOverlays = (() => {
   function rainResult(feed) {
     const now = Date.now();
     const preferred = feed.alerts.filter(alert => Date.parse(alert.from) <= now && Date.parse(alert.to) > now);
-    const confirmed = preferred.filter(alert => meetsArea(alert.feature));
+    const confirmed = preferred.filter(alert => alert.feature && regionalNav.intersects(currentPath, alert.feature));
     const nearby = preferred.filter(alert => !alert.feature && meetsArea(alert.referenceFeature));
     const unknown = preferred.filter(alert => !alert.feature && !alert.referenceFeature);
     const summary = confirmed.length ? `${confirmed.length} 則範圍交會` : nearby.length ? '沿途縣市有特報' : unknown.length ? '有特報待比對' : '查無沿途有效特報';
@@ -458,7 +458,7 @@ const liveRouteOverlays = (() => {
     rain: [() => liveRain.load(), rainResult],
   };
 
-  async function refresh() {
+  async function refresh(snapshot) {
     if (backendOverlay) {
       $('live-trip-form').requestSubmit();
       return;
@@ -470,7 +470,9 @@ const liveRouteOverlays = (() => {
       setInfo(kind, '查詢中…', '正在比對目前路線。');
       const [fetchFeed, match] = sources[kind];
       try {
-        const result = await fetchFeed();
+        const result = kind === 'traffic' && snapshot?.traffic
+          ? { feed: snapshot.traffic, match: await getTrafficMatcher() }
+          : kind === 'rain' && snapshot?.rain ? snapshot.rain : await fetchFeed();
         if (now !== generation) return;
         data[kind] = result;
         display[kind] = match(result);
@@ -522,8 +524,8 @@ const liveRouteOverlays = (() => {
     for (const kind of types) draw(kind);
   }
 
-  function select(path, route, plan) {
-    if ((!currentPath && !path) || (currentPath === path && !route)) return;
+  function select(path, route, plan, snapshot) {
+    if ((!currentPath && !path) || (currentPath === path && !route && !snapshot)) return;
     const startingRoute = path && !currentPath;
     if (currentPath !== path) trafficMatcher = undefined;
     currentPath = path;
@@ -545,11 +547,15 @@ const liveRouteOverlays = (() => {
     }
     updateAreaNotice();
     if (backendOverlay) showBackendOverlays(route, plan, generation);
-    else if (path) refresh();
+    else if (path) refresh(snapshot);
     else for (const kind of types) if (areaEnabled[kind]) loadArea(kind);
   }
 
-  $('route-layer-refresh').addEventListener('click', refresh);
+  $('route-layer-refresh').addEventListener('click', () => {
+    if (window.tripNavigation?.active) window.tripNavigation.refresh();
+    else if (currentPath) $('live-trip-form').requestSubmit();
+    else refresh();
+  });
   for (const kind of types) {
     toggles[kind].checked = false;
     toggles[kind].addEventListener('change', () => {

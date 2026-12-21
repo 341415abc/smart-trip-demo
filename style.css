@@ -130,7 +130,7 @@ h3 { font-size: 16px; }
 .primary { color: white; background: var(--blue); box-shadow: 0 3px 8px #215fe329; }
 .primary:hover:enabled, a.primary:hover { color: white; background: var(--blue-dark); }
 .secondary { color: #344762; background: #f1f5fa; }
-#live-submit, #live-google-link { width: 100%; font-size: 16px; height: 50px; }
+#live-submit, #nav-start { width: 100%; font-size: 16px; height: 50px; }
 #live-submit[aria-busy=true] svg { animation: spin 1.5s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #quick { padding-top: 18px; padding-bottom: 14px; }
@@ -212,7 +212,6 @@ details[open] summary .icon-down { transform: rotate(180deg); }
 #results li { padding: 3px 0; }
 #live-route-legs strong, #live-route-legs span { display: block; }
 #live-route-legs strong { color: var(--ink); }
-#live-google-link { margin-top: 12px; }
 dialog { width: min(455px, calc(100% - 32px)); max-height: 87dvh; border-radius: 20px; padding: 27px; border: 0; box-shadow: 0 20px 65px #24364932; color: var(--ink); overscroll-behavior: contain; }
 dialog::backdrop { background: #15243e56; backdrop-filter: blur(3px); }
 dialog h2 { display: flex; font-size: 21px; gap: 10px; align-items: center; margin: 0 30px 16px 0; }
@@ -333,5 +332,70 @@ dialog .actions .primary { flex-grow: 1.4; }
   .layer-switch label { font-size: 12px; padding-inline: 8px; gap: 3px; }
   .layer-switch { gap: 4px; }
   .options-row button { font-size: 13px; }
+}
+#nav-start { width: 100%; margin: 14px 0 4px; }
+#nav-start:disabled { background: #62748d; box-shadow: none; }
+.live-route-choice small { display: block; color: #984005; margin-top: 3px; font-weight: 500; }
+main.guiding #collapse, main.guiding #sheet-grip, main.guiding #quick,
+main.guiding #results > .section-head, main.guiding #nav-start, main.guiding #live-route-options,
+main.guiding #live-route-summary, main.guiding #arrival { display: none; }
+main.guiding #planner-body { scroll-padding-block: 10px; }
+main.guiding #results { padding-top: 0; }
+main.guiding:not(.guide-more) #results { display: none; }
+main:not(.guiding) #nav-coverage, main.guiding #live-route-note, main.guiding #live-departure-suggestion { display: none; }
+main.guiding.guide-more #guidance { position: sticky; top: 0; z-index: 4; background: white; }
+main.guiding #trip-title { margin-top: 0; font-size: 14px; color: var(--sub); }
+.turn-card {
+  display: grid; grid-template-columns: 52px minmax(0,1fr) 40px; align-items: center; gap: 10px;
+  padding: 18px; background: #124eb9; color: white;
+}
+#nav-symbol { font: bold 41px/1 "Segoe UI Symbol",sans-serif; text-align: center; }
+#nav-distance { display: block; color: #dcf2ff; font-weight: 650; font-size: 15px; }
+#nav-turn { font-size: 21px; line-height: 1.32; margin-top: 3px; overflow-wrap: anywhere; outline: none; }
+#nav-audio { border-radius: 50%; width: 40px; height: 40px; color: white; background: #ffffff24; }
+.nav-body { padding: 14px 19px; }
+.nav-state, .nav-controls { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+#nav-time { color: #0d705a; font-size: 21px; line-height: 1.28; overflow-wrap: anywhere; }
+#nav-gps { font-size: 12px; white-space: nowrap; color: #516682; }
+#nav-eta { color: #41516e; font-size: 14px; margin: 4px 0; }
+#nav-progress { border: none; border-radius: 8px; width: 100%; display: block; height: 5px; margin: 9px 0; overflow: hidden; accent-color: #1e9b78; }
+#nav-progress::-webkit-progress-bar { background: #e8edf4; }
+#nav-progress::-webkit-progress-value { background: #1e9b78; }
+#nav-message { font-size: 13px; line-height: 1.55; background: #eff6ff; color: #254c85; padding: 8px 10px; border-radius: 10px; }
+#nav-message.hazard { background: #fff0dd; color: #894013; }
+.nav-controls { margin-top: 11px; gap: 6px; }
+.nav-controls button { min-height: 43px; flex: 1; background: #eff4ff; color: #134dac; font-size: 14px; border-radius: 11px; gap: 4px; }
+.nav-controls svg { width: 17px; height: 17px; }
+.nav-controls #nav-end { background: #fff0ee; color: #b1232b; }
+#nav-retry { width: 100%; margin-top: 10px; background: #174ebb; color: white; }
+.nav-location { border: 4px solid white; background: #175bf4; border-radius: 50%; box-shadow: 0 0 0 6px #175bf432, 0 3px 9px #132b65a1; }
+.nav-location span { display: block; height: 100%; position: relative; }
+.nav-location span::after { content: ""; position: absolute; left: 1px; top: -18px; border: 8px solid transparent; border-bottom: 11px solid #145af0; border-top: 0; }
+@media (max-width: 800px) {
+  main.guiding { --sheet: min(45dvh, 325px); }
+  main.guiding.guide-more { --sheet: min(69dvh, 555px); }
+  main.guiding:has(#nav-retry:not([hidden])) { --sheet: min(58dvh, 390px); }
+  main.guiding #planner-body { height: 100%; border-radius: inherit; }
+  main.guiding .turn-card { padding: 13px 15px; grid-template-columns: 38px minmax(0,1fr) 40px; }
+  #nav-symbol { font-size: 35px; }
+  #nav-turn { font-size: 19px; }
+  .nav-body { padding: 12px 15px 16px; }
+  #nav-message { max-height: 68px; overflow: auto; }
+  .nav-controls button { font-size: 13px; }
+  main.guiding #results { padding-bottom: 18px; }
+  main.guiding.guide-more :is(.nav-state, #nav-eta, #nav-progress) { display: none; }
+  main.guiding.guide-more #nav-message:not(.hazard) { display: none; }
+  main.guiding.guide-more .nav-controls { margin-top: 0; }
+  main.guiding.guide-more #nav-message.hazard { margin-bottom: 9px; }
+}
+@media (max-height: 540px) and (max-width: 800px) and (orientation: landscape) {
+  main.guiding #planner { top: 8px; left: 8px; width: 308px; height: calc(100% - 16px); border-radius: 14px; }
+  main.guiding #live-map { bottom: 0; left: 310px; }
+  main.guiding .map-actions { left: 315px; }
+  main.guiding .layer-switch label { font-size: 0; gap: 0; }
+  main.guiding .map-tools { bottom: 32px; }
+}
+@media (max-width: 348px) {
+  .nav-controls svg { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

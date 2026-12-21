@@ -6,7 +6,7 @@ const planner = $('planner');
 const main = $('live-map-mode');
 const fieldBox = $('live-fields');
 const formStatus = $('live-form-status');
-const googleLink = $('live-google-link');
+let regionalPlan;
 const savedPlacesKey = 'smart-trip.saved-places.v1';
 const savedPlaceName = $('saved-place-name');
 const savedPlaceAddress = $('saved-place-address');
@@ -50,6 +50,7 @@ let departure = '';
 let routes = [];
 let chosen = 0;
 let backendPlan;
+let lastComparisonAt = 0;
 let resultScope = '';
 let map;
 let mapLayers;
@@ -103,7 +104,7 @@ function togglePanel(size = 'normal') {
   if (collapsed) $('planner-body').scrollTop = 0;
   requestAnimationFrame(() => {
     map?.invalidateSize({pan: false});
-    if (map && !map._popup && routes.length && size !== 'expanded') fitTrip();
+    if (map && !map._popup && routes.length && size !== 'expanded' && !window.tripNavigation?.active) fitTrip();
   });
 }
 
@@ -150,7 +151,10 @@ function configureLayout() {
   });
   smallScreen.addEventListener('change', () => { openPlanner(); requestAnimationFrame(fitTrip); });
   $('route-camera-list').addEventListener('click', event => {
-    if (smallScreen.matches && event.target.closest('button')) togglePanel('compact');
+    if (smallScreen.matches && event.target.closest('button')) {
+      if (window.tripNavigation?.active) { window.tripNavigation.unfollow(); window.tripNavigation.details(false); }
+      else togglePanel('compact');
+    }
   });
 }
 
@@ -446,17 +450,6 @@ function completeSavedPlaceRoute(places, tokens) {
 }
 
 
-function updateGoogleLink(points) {
-  googleLink.hidden = points.length < 2;
-  if (googleLink.hidden) { googleLink.removeAttribute('href'); return; }
-  const coordinates = point => `${point.lat},${point.lng}`;
-  const params = new URLSearchParams({
-    api: '1', origin: coordinates(points[0]), destination: coordinates(points.at(-1)),
-    travelmode: mode,
-  });
-  if (points.length > 2) params.set('waypoints', points.slice(1, -1).map(coordinates).join('|'));
-  googleLink.href = `https://www.google.com/maps/dir/?${params}`;
-}
 
 
 const durationText = seconds => {
@@ -588,7 +581,7 @@ function addField(index) {
   return field;
 }
 
-function replaceFields(points) {
+function replaceFields(points, retainRoute = false) {
   for (const field of fields) cancelSearch(field);
   fields.length = 0;
   fieldBox.replaceChildren();
@@ -598,7 +591,7 @@ function replaceFields(points) {
   });
   activeField = null;
   updateFields();
-  resetRoute();
+  if (!retainRoute) resetRoute();
 }
 
 const normalizePlace = text => placeKey(text).replace(/\s+/g, '');
@@ -700,6 +693,7 @@ async function searchPlaces(field, resolve) {
 }
 
 function resetRoute() {
+  window.tripNavigation?.stop(false);
   planner.classList.remove('showing-results');
   routeController?.abort();
   routeController = undefined;
@@ -712,7 +706,7 @@ function resetRoute() {
   resultScope = '';
   $('results').hidden = true;
   $('quick').hidden = false;
-  updateGoogleLink([]);
+  regionalPlan = null;
   liveRouteOverlays.select(null);
   drawTrip();
 }
@@ -797,7 +791,7 @@ function drawTrip() {
   mapLayers.clearLayers();
   const selected = routes[chosen];
   routes.forEach((route, index) => {
-    if (index === chosen) return;
+    if (index === chosen || window.tripNavigation?.active) return;
     L.polyline(route.path, { color: route.blocked ? '#ba3344' : '#647a9b', weight: 5, opacity: .8, dashArray: '7 7' })
       .addTo(mapLayers).on('click', () => selectRoute(index));
   });
@@ -831,7 +825,7 @@ function drawTrip() {
       icon: L.divIcon({className: 'live-pin' + (last ? ' end' : ''), html: String(index + 1), iconSize: [32,32]}),
     }).addTo(mapLayers).bindPopup(node('strong', selection.name));
   });
-  fitTrip();
+  if (!window.tripNavigation?.active) fitTrip();
   showHighlights();
 }
 
@@ -864,12 +858,13 @@ function startMap() {
   liveRouteOverlays.attach(map);
   map.on('moveend resize', showHighlights);
   map.on('click', event => {
+    if (window.tripNavigation?.active) return;
     const {lat, lng} = event.latlng;
     pickOnMap({name: '地圖選點', address: lat.toFixed(5) + ', ' + lng.toFixed(5), lat, lng});
   });
   showHighlights();
-  $('fit').addEventListener('click', fitTrip);
-  $('locate').addEventListener('click', () => locate());
+  $('fit').addEventListener('click', () => { window.tripNavigation?.unfollow(); fitTrip(); });
+  $('locate').addEventListener('click', () => window.tripNavigation?.active ? window.tripNavigation.follow() : locate());
   $('zoom-in').addEventListener('click', () => map.zoomIn());
   $('zoom-out').addEventListener('click', () => map.zoomOut());
   new ResizeObserver(() => map.invalidateSize({pan:false})).observe($('live-map'));
@@ -969,7 +964,8 @@ function showSuggestion() {
   }));
 }
 
-function selectRoute(index) {
+function selectRoute(index, fromNavigation = false) {
+  if (!fromNavigation && window.tripNavigation?.active) return;
   chosen = index;
   const selected = routes[index];
   const points = fields.map(field => field.selection);
@@ -978,24 +974,34 @@ function selectRoute(index) {
   const arrival = new Date(departureAt + seconds * 1000);
   $('trip-title').textContent = points.map(place => place.name).join(' → ');
   $('live-route-summary').textContent = durationText(seconds) + ' · ' + distanceText(selected.distance);
-  $('arrival').textContent = (departure ? $('departure-text').textContent + ' 出發 · ' : '') + '預計 ' + taipeiDisplay.format(arrival) + ' 抵達 · ' + (mode === 'walking' ? '步行' : '開車') + '路網估時';
+  $('arrival').textContent = (departure ? $('departure-text').textContent + ' 出發 · ' : '') + '預計 ' + taipeiDisplay.format(arrival) + ' 抵達 · ' + (mode === 'walking' ? '步行' : '開車') + ((selected.trafficDelay || selected.regionalDelay) > 0 ? '估時含車流延遲' : '路網估時');
   const choices = routes.map((route, position) => {
-    const title = route.blocked ? '需避開' : position === (backendPlan?.recommendedIndex ?? 0) ? '建議路線' : '路線 ' + (position + 1);
+    const title = route.blocked ? '需避開' : position === (backendPlan?.recommendedIndex ?? regionalPlan?.recommendedIndex ?? 0) ? '建議路線' : '路線 ' + (position + 1);
     const button = action('', () => { selectRoute(position); $('live-route-options').children[position]?.focus({preventScroll:true}); }, 'live-route-choice');
     button.setAttribute('aria-pressed', String(index === position));
-    button.append(node('span', title), node('span', durationText(route.estimatedDuration ?? route.duration) + ' · ' + distanceText(route.distance)));
+    const extra = route.trafficDelay || route.regionalDelay;
+    const label = node('span', title);
+    const hints = [];
+    if (extra > 0) hints.push('塞車約多 ' + durationText(extra));
+    if (route.alerts?.length || route.regionalWarnings?.length) hints.push('沿途有警示');
+    if (hints.length) label.append(node('small', hints.join(' · ')));
+    button.append(label, node('span', durationText(route.estimatedDuration ?? route.duration) + ' · ' + distanceText(route.distance)));
     return button;
   });
   $('live-route-options').replaceChildren(...(routes.length > 1 ? choices : []));
-  const notes = [resultScope];
+  const notes = [];
   if (selected.blocked) notes.push('此路線經過需避開的路段。');
-  if (backendPlan && (selected.blocked || (index === backendPlan.recommendedIndex && routes.length > 1))) notes.push(selected.reason);
+  if (selected.reason) notes.push(selected.reason);
+  if (selected.regionalWarnings?.length) notes.push(...selected.regionalWarnings);
   if (selected.alerts?.length) notes.push(...new Set(selected.alerts.map(item => item.title)));
+  const extraNotes = [resultScope];
+  if (selected.rainProbability != null) extraNotes.push('沿途預報最高降雨機率 ' + selected.rainProbability + '%。');
   const snaps = selected.waypoints?.flatMap((snap,i) => snap?.distance >= 80 ? [points[i].name + '約 ' + Math.round(snap.distance) + ' 公尺'] : []) || [];
-  if (snaps.length) notes.push('至道路的距離另計，' + snaps.join('、') + '。');
+  if (snaps.length) extraNotes.push('至道路的距離另計，' + snaps.join('、') + '。');
   if (departure && !resultScope) notes.push('路況顯示目前觀測，警示依出發時間比對。');
-  setStatus($('live-route-note'), notes.filter(Boolean).join(' '));
-  $('live-route-note').classList.toggle('warning', Boolean(selected.blocked || selected.alerts?.length));
+  setStatus($('live-route-note'), [...notes, ...extraNotes].filter(Boolean).join(' '));
+  setStatus($('nav-coverage'), extraNotes.filter(Boolean).join(' '));
+  $('live-route-note').classList.toggle('warning', Boolean(selected.blocked || selected.alerts?.length || selected.regionalWarnings?.length));
   $('live-route-legs').replaceChildren(...points.map((place, i) => {
     const row = node('li');
     const leg = selected.legs[i - 1];
@@ -1004,11 +1010,55 @@ function selectRoute(index) {
     return row;
   }));
   showSuggestion();
-  updateGoogleLink(routes.some(route => route.blocked) ? [] : points);
+  const unavailable = selected.blocked || !selected.steps?.length;
+  $('nav-start').disabled = Boolean(unavailable);
+  $('nav-start').querySelector('span').textContent = selected.blocked ? '路線需避開，無法導航' :
+    !selected.steps?.length ? '缺少轉向資料，僅供預覽' : departure ? '改為現在出發並導航' : '開始導航';
+  $('nav-turns').hidden = !selected.steps?.length;
+  $('nav-list').replaceChildren(...guideMath.instructions(selected, points).map(step =>
+    node('li', '出發後 ' + distanceText(step.at) + ' · ' + step.text)));
   $('quick').hidden = true;
   $('results').hidden = false;
   drawTrip();
-  liveRouteOverlays.select(selected.path, backendPlan ? selected : null, backendPlan);
+  liveRouteOverlays.select(selected.path, backendPlan ? selected : null, backendPlan, regionalPlan);
+}
+
+// Both the planner and live navigation use the same scoring and data coverage.
+async function requestTrip(points, travel, departureAt, signal, navigation = false) {
+  let result;
+  let scope = '';
+  try {
+    const plan = await backendApi.post('plan', {
+      stops: points.map(({name, lat, lng, localAlias}, i) => ({name: localAlias ? '地點 ' + (i + 1) : name, lat, lng})),
+      mode: travel, departureAt, navigation,
+    }, signal);
+    result = { routes: plan.routes, plan, index: plan.recommendedIndex ?? 0, scope };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error.code === 'outside_taipei') {
+      scope = '跨區比對國道、省道、臺北市路況和現行豪雨特報。新北市區道路車速、跨區封路、淹水與颱風分析未涵蓋。';
+    } else if (!navigation && (['TypeError','TimeoutError'].includes(error.name)
+      || ['routing_unavailable','internal_error'].includes(error.code))) {
+      scope = '完整路況分析暫時無法取得。以下為路網估時與公開沿途資訊，請留意官方警示。';
+    } else throw error;
+    const alternatives = (await liveServices.route(points, travel, signal)).map(route => ({ ...route }));
+    const snapshot = alternatives.length ? await regionalNav.assess(alternatives, travel, signal, departureAt) : null;
+    result = { routes: alternatives, snapshot, degraded: error.code !== 'outside_taipei', index: snapshot?.recommendedIndex ?? 0,
+      scope: [scope, snapshot?.summary].filter(Boolean).join(' ') };
+  }
+  signal.throwIfAborted();
+  if (!result.routes?.length) throw new Error('找不到可通行路線，請改用附近出入口或調整交通方式。');
+  return result;
+}
+
+function displayTrip(result, guiding = false) {
+  routes = result.routes;
+  backendPlan = result.plan;
+  regionalPlan = result.snapshot;
+  lastComparisonAt = result.degraded ? 0 : Date.now();
+  resultScope = result.scope;
+  chosen = result.index;
+  selectRoute(chosen, guiding);
 }
 
 async function planLiveTrip(event) {
@@ -1047,31 +1097,11 @@ async function planLiveTrip(event) {
   const controller = routeController = new AbortController();
   setBusy(true);
   try {
-    let response;
-    try {
-      const result = await backendApi.post('plan', {
-        stops: points.map(({name, lat, lng, localAlias}, i) => ({name: localAlias ? '地點 ' + (i + 1) : name, lat, lng})),
-        mode, departureAt: departure ? departure + ':00+08:00' : null,
-      }, controller.signal);
-      if (controller.signal.aborted) return;
-      response = result.routes;
-      backendPlan = result;
-      chosen = result.recommendedIndex ?? 0;
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (error.code === 'outside_taipei') {
-        resultScope = '跨區路線顯示目前可取得的國道、省道與臺北市路況，以及現行豪雨特報。新北市區道路車速尚無資料。';
-      } else if (error.name === 'TypeError' || error.name === 'TimeoutError' || ['routing_unavailable','internal_error'].includes(error.code)) {
-        resultScope = '完整路況分析暫時無法取得。以下為路網估時與公開沿途資訊，請留意官方警示。';
-      } else throw error;
-      response = await liveServices.route(points, mode, controller.signal);
-    }
+    const result = await requestTrip(points, mode, departure ? departure + ':00+08:00' : null, controller.signal);
     if (controller.signal.aborted) return;
-    if (!response?.length) throw new Error('找不到可通行路線，請改用附近出入口或調整交通方式。');
-    routes = response;
     togglePanel();
     map?.invalidateSize({pan:false});
-    selectRoute(chosen);
+    displayTrip(result);
     remember(points);
     showResults();
   } catch (error) {
@@ -1092,10 +1122,11 @@ function showResults() {
   $('live-route-summary').focus({preventScroll:true});
   const body = $('planner-body');
   body.scrollTop = 0;
-  requestAnimationFrame(fitTrip);
+  requestAnimationFrame(() => { if (!window.tripNavigation?.active) fitTrip(); });
 }
 
 function editTrip() {
+  window.tripNavigation?.stop(false);
   planner.classList.remove('showing-results');
   openPlanner();
 }
