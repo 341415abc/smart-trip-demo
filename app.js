@@ -694,6 +694,7 @@ async function searchPlaces(field, resolve) {
 
 function resetRoute() {
   window.tripNavigation?.stop(false);
+  setStatus($('line-restored'));
   planner.classList.remove('showing-results');
   routeController?.abort();
   routeController = undefined;
@@ -1061,8 +1062,8 @@ function displayTrip(result, guiding = false) {
   selectRoute(chosen, guiding);
 }
 
-async function planLiveTrip(event) {
-  event.preventDefault();
+async function planLiveTrip(event, fromReminder = false) {
+  event?.preventDefault();
   if (routeController) return;
   const blank = fields.find(field => !field.input.value.trim());
   if (blank) {
@@ -1102,7 +1103,8 @@ async function planLiveTrip(event) {
     togglePanel();
     map?.invalidateSize({pan:false});
     displayTrip(result);
-    remember(points);
+    if (fromReminder) setStatus($('line-restored'), '已從 LINE 載入停靠點，依現在出發重新規劃。請核對地圖後再開始導航。');
+    else remember(points);
     showResults();
   } catch (error) {
     if (!controller.signal.aborted) {

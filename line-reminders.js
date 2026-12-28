@@ -1,0 +1,228 @@
+'use strict';
+
+// Manage one subscription per tab. Never persist the binding phrase or the itinerary here.
+(() => {
+  const key = 'smart-trip.line.v1';
+  const dialog = $('line-dialog');
+  const lead = $('line-lead');
+  const incidents = $('line-incidents');
+  const create = $('line-create');
+  const show = (message, error = false) => setStatus($('line-status'), message, error);
+  const time = iso => taipeiDisplay.format(new Date(iso));
+  const post = (path, body, signal = new AbortController().signal) => backendApi.post('line/' + path, body, signal);
+  let handle, ticket, trip, ready = false, busy = false, request = 0, timer;
+
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved?.id && saved.manageToken && Date.parse(saved.expiresAt) > Date.now()) handle = saved;
+    else sessionStorage.removeItem(key);
+  } catch { /* In-memory management works when storage is unavailable. */ }
+
+  function buttons() {
+    $('line-manage').hidden = !handle;
+    $('line-title').textContent = handle ? '管理已建立的提醒' : '行程提醒';
+    $('line-settings').hidden = Boolean(handle) || !trip;
+    $('line-subscription').hidden = !handle;
+    $('line-check').disabled = $('line-cancel').disabled = busy;
+    $('line-schedule').disabled = lead.disabled = incidents.disabled = busy;
+    create.disabled = busy || !ready || (!Number(lead.value) && !incidents.checked);
+  }
+  buttons();
+
+  function configureTiming(reset) {
+    const at = trip.departureAt ? Date.parse(trip.departureAt) : 0;
+    const minutes = (at - Date.now() - 30000) / 60000;
+    for (const opt of lead.options) opt.disabled = Number(opt.value) > 0 && Number(opt.value) > minutes;
+    if (reset || lead.selectedOptions[0]?.disabled) {
+      lead.value = String([30, 15, 10, 0].find(value => value <= minutes) ?? 0);
+    }
+    const selected = Number(lead.value);
+    $('line-time-hint').textContent = selected ? '預計 ' + time(at - selected * 60000) + ' 通知，並更新沿途路況與天氣。'
+      : minutes < 10 ? '現在可訂閱突發事件。若需要行前提醒，請把出發時間設在至少 11 分鐘後。'
+      : '可單獨訂閱突發事件。';
+    buttons();
+  }
+
+  async function settings(message = '') {
+    const current = ++request;
+    ready = false;
+    buttons();
+    $('line-trip').textContent = trip ? trip.title : '請先規劃路線。';
+    if (!trip) {
+      $('line-settings').hidden = true;
+      show(message);
+      return;
+    }
+    incidents.checked = true;
+    configureTiming(true);
+    if (!trip.supported) return show(message + '僅支援臺北市內、已完成沿途分析的路線。', true);
+    if (trip.blocked) return show(message + '這條路線有需避開的通報，請改選其他路線。', true);
+    show(message + '正在確認 LINE 服務…');
+    try {
+      const status = await backendApi.get('line/status');
+      if (current !== request || handle) return;
+      ready = Boolean(status.ready && trip.planToken);
+      show(message + (!status.ready ? 'LINE 推播尚未開放，目前可先查看提醒設定。'
+        : !trip.planToken ? '請重新規劃路線後再建立提醒。' : ''), !ready);
+      buttons();
+    } catch {
+      if (current === request) show(message + '無法確認 LINE 服務，請關閉後重試。', true);
+    }
+  }
+
+  function showHandle(pending) {
+    clearTimeout(timer);
+    buttons();
+    $('line-trip').textContent = ticket?.title || '這個分頁先前建立的提醒';
+    $('line-bind').hidden = !pending || !ticket;
+    $('line-check').textContent = pending ? '確認綁定' : '更新狀態';
+    $('line-until').textContent = '有效至 ' + time(handle.expiresAt) + '（臺灣時間）';
+    if (!pending) {
+      if (ticket) ticket.code = '';
+      $('line-chat').removeAttribute('href');
+      $('line-code').textContent = '';
+      show('已綁定 LINE。關閉網站後仍可接收這筆提醒。');
+      return;
+    }
+    if (!ticket?.code) {
+      show('等待綁定。若沒有保留綁定碼，請先取消這筆提醒後再重新建立。');
+      return;
+    }
+    const phrase = '綁定 ' + ticket.code;
+    const until = Date.parse(ticket.bindBy);
+    if (!Number.isFinite(until) || until <= Date.now()) {
+      $('line-bind').hidden = true;
+      show('綁定時間已到，請確認狀態或取消後重新建立。', true);
+      return;
+    }
+    $('line-copy').textContent = '複製';
+    $('line-code').textContent = phrase;
+    $('line-instructions').textContent = '請加入官方帳號' + (ticket.botId ? ' ' + ticket.botId : '')
+      + ' 好友，再到一對一聊天室送出以下完整文字。請勿將綁定碼傳到群組。';
+    const chat = $('line-chat');
+    chat.hidden = !ticket.botId;
+    if (ticket.botId) chat.href = 'https://line.me/R/oaMessage/' + encodeURIComponent(ticket.botId) + '/?' + encodeURIComponent(phrase);
+    show('尚未啟用。綁定碼有效 10 分鐘，請在 ' + time(until) + ' 前送出。');
+    timer = setTimeout(() => {
+      $('line-bind').hidden = true;
+      show('綁定時間已到，請確認狀態。');
+      if (dialog.open) manage('check');
+    }, until - Date.now() + 1000);
+  }
+
+  function open() {
+    if (busy) return openDialog(dialog.id);
+    trip = routes[chosen] && planner.classList.contains('showing-results') ? {
+      title: $('trip-title').textContent + ' · ' + $('departure-text').textContent,
+      supported: Boolean(backendPlan), blocked: routes[chosen].blocked,
+      stops: fields.map(({selection}) => ({lat: selection.lat, lng: selection.lng})),
+      planToken: backendPlan?.lineToken, routeIndex: chosen, mode,
+      departureAt: departure ? departure + ':00+08:00' : null,
+    } : null;
+    if (handle) {
+      $('line-bind').hidden = true;
+      $('line-trip').textContent = ticket?.title || '這個分頁先前建立的提醒';
+      manage('check');
+    } else settings();
+    openDialog(dialog.id);
+  }
+
+  function failure(error) {
+    show(['TimeoutError', 'TypeError'].includes(error.name) ? '連線失敗或逾時，請再試一次。' : error.message, true);
+  }
+
+  create.addEventListener('click', async () => {
+    if (!ready || busy || handle) return;
+    const leadMinutes = Number(lead.value);
+    if (leadMinutes && Date.parse(trip.departureAt) - Date.now() < leadMinutes * 60000 + 30000) {
+      configureTiming(false);
+      return show('所選的提醒時間已過，請確認新的提前時間後再送出。', true);
+    }
+    if (!leadMinutes && !incidents.checked) return;
+    busy = true;
+    buttons();
+    show('正在建立綁定碼…');
+    try {
+      const { stops, planToken, mode, departureAt, routeIndex } = trip;
+      const result = await post('reminders', { stops, planToken, path: routes[routeIndex].path, mode, departureAt, routeIndex, leadMinutes, incidents: incidents.checked });
+      const { id, manageToken, expiresAt, code, botId, bindBy } = result;
+      handle = { id, manageToken, expiresAt };
+      ticket = { code, botId, bindBy, title: trip.title };
+      try { sessionStorage.setItem(key, JSON.stringify(handle)); } catch { /* Tab memory only. */ }
+      showHandle(true);
+    } catch (error) { failure(error); }
+    finally { busy = false; buttons(); }
+  });
+
+  async function manage(action) {
+    if (!handle || busy) return;
+    busy = true;
+    buttons();
+    show(action === 'cancel' ? '正在取消提醒…' : '正在確認綁定…');
+    try {
+      const {id, manageToken} = handle;
+      const result = await post(action, {id, manageToken});
+      if (result.status === 'pending' || result.status === 'active') {
+        if (result.expiresAt) handle.expiresAt = result.expiresAt;
+        showHandle(result.status === 'pending');
+      } else {
+        clearTimeout(timer);
+        handle = ticket = null;
+        $('line-chat').removeAttribute('href');
+        $('line-code').textContent = '';
+        try { sessionStorage.removeItem(key); } catch { /* Optional. */ }
+        settings(result.status === 'cancelled' ? '已取消提醒。' : '提醒或綁定碼已到期。');
+      }
+    } catch (error) { failure(error); }
+    finally { busy = false; buttons(); }
+  }
+
+  $('line-open').addEventListener('click', open);
+  $('line-manage').addEventListener('click', open);
+  $('line-check').addEventListener('click', () => manage('check'));
+  $('line-cancel').addEventListener('click', () => manage('cancel'));
+  $('line-schedule').addEventListener('click', () => openDialog('departure'));
+  lead.addEventListener('change', () => configureTiming(false));
+  incidents.addEventListener('change', buttons);
+  $('line-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('line-code').textContent);
+      $('line-copy').textContent = '已複製';
+    } catch { show('請長按或選取綁定文字，再手動複製到官方帳號聊天室。'); }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (dialog.open && !document.hidden && handle) manage('check');
+  });
+
+  async function restore() {
+    const token = new URLSearchParams(location.hash.slice(1)).get('line');
+    if (token == null) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    const controller = routeController = new AbortController();
+    setStatus(formStatus, '正在讀取 LINE 行程…');
+    setBusy(true);
+    try {
+      const result = await post('open', { token }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (fields.some(field => field.input.value)) {
+        setStatus(formStatus, '已保留你輸入的地點。如需載入原行程，請重新開啟 LINE 連結。');
+        return;
+      }
+      const points = result.stops.map(({ lat, lng }, i) => ({
+        lat, lng, name: i === 0 ? '原出發地' : i === result.stops.length - 1 ? '原目的地' : '途經點 ' + i,
+      }));
+      selectMode(result.mode);
+      setDeparture('');
+      replaceFields(points);
+      await planLiveTrip(null, true);
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(formStatus, '無法開啟 LINE 行程。連結可能已過期，請重新規劃。', true);
+    } finally {
+      if (routeController === controller) {
+        routeController = undefined;
+        setBusy(false);
+      }
+    }
+  }
+  restore();
+})();

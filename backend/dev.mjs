@@ -20,7 +20,11 @@ const DB = {
     const stmt = sqlite.prepare(sql);
     return {
       bind(...values) {
-        return { async first() { return stmt.get(...values) ?? null; }, async run() { return stmt.run(...values); } };
+        return {
+          async first() { return stmt.get(...values) ?? null; },
+          async all() { return { results: stmt.all(...values) }; },
+          async run() { return stmt.run(...values); },
+        };
       },
     };
   },
@@ -30,6 +34,7 @@ const origin = 'http://127.0.0.1:' + port;
 const resources = {
   '/app.js': ['../app.js', 'text/javascript; charset=utf-8'],
   '/voice.js': ['../voice.js', 'text/javascript; charset=utf-8'],
+  '/line-reminders.js': ['../line-reminders.js', 'text/javascript; charset=utf-8'],
   '/guidance.js': ['../guidance.js', 'text/javascript; charset=utf-8'],
   '/navigation.js': ['../navigation.js', 'text/javascript; charset=utf-8'],
   '/regional-nav.js': ['../regional-nav.js', 'text/javascript; charset=utf-8'],

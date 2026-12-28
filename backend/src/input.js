@@ -10,11 +10,10 @@ export class RequestError extends Error {
   }
 }
 
-export async function readJson(request) {
+export async function readJson(request, limit = 24_000) {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     throw new RequestError('請使用 application/json。', 415, 'unsupported_media_type');
   }
-  const limit = 24_000;
   const reader = request.body?.getReader();
   if (!reader) throw new RequestError('請提供資料。');
   const decoder = new TextDecoder();

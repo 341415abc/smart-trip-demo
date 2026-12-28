@@ -4,6 +4,11 @@ import { getFeeds, getRegionalTraffic } from './feeds.js';
 import { parseItinerary } from './gemini.js';
 import { analyzeRoutes, detourTarget } from './planning.js';
 import { probeDetour, routeCandidates } from './routing.js';
+import { receiveLine } from './line-webhook.js';
+import { lineClient } from './line-api.js';
+import { configured, handleLine, lineEndpoint, planTicket } from './line-subscriptions.js';
+import { runReminders } from './line-scheduler.js';
+import { assessTrip } from './line-events.js';
 
 const notFound = () => new RequestError('這個 API 路徑不存在。', 404, 'not_found');
 const namespace = '/api/v1';
@@ -62,8 +67,19 @@ async function persist(db, result, now) {
 
 export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLoader = getFeeds } = {}) {
   const dependencies = { fetcher };
+  const client = lineClient(fetcher);
 
-  async function plan(body, env, now) {
+  function liveData(feeds, mode) {
+    return {
+      traffic: mode === 'driving' && feeds.traffic.status === 'ok' ? attachTraffic(feeds.traffic.items) : [],
+      incidents: feeds.incidents.items.map(item => ({ ...item, mustAvoid: feeds.incidents.status === 'ok' && item.mustAvoid === true })),
+      alerts: feeds.alerts.status === 'ok' ? scopeAlerts(feeds.alerts.items.filter(item =>
+        !['unavailable', 'stale'].includes(feeds.alerts.sources?.[item.type]?.status))) : [],
+      forecast: feeds.forecast.status === 'ok' ? feeds.forecast.items : [],
+    };
+  }
+
+  async function plan(body, env, now, snapshot) {
     if (body.dataMode !== undefined && body.dataMode !== 'live') {
       throw new RequestError('僅支援即時資料模式。', 400, 'unsupported_data_mode');
     }
@@ -73,17 +89,13 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
     const departureAt = getDeparture(body.departureAt, now);
     const stops = validateStops(body.stops, districtForPoint);
     const [routes, feeds] = await Promise.all([
-      routeCandidates(stops, mode, env, dependencies), feedLoader(env, { ...dependencies, now }),
+      routeCandidates(stops, mode, env, dependencies), snapshot ?? feedLoader(env, { ...dependencies, now }),
     ]);
     if (!routes.length) throw new RequestError('找不到這些地點之間的路線。', 422, 'no_route');
     const cameras = cameraData();
     const input = {
       routes, stops, departureAt, now, districtForPoint, mode,
-      traffic: mode === 'driving' && feeds.traffic.status === 'ok' ? attachTraffic(feeds.traffic.items) : [],
-      incidents: feeds.incidents.items.map(item => ({ ...item, mustAvoid: feeds.incidents.status === 'ok' && item.mustAvoid === true })),
-      alerts: feeds.alerts.status === 'ok' ? scopeAlerts(feeds.alerts.items.filter(item =>
-        !['unavailable', 'stale'].includes(feeds.alerts.sources?.[item.type]?.status))) : [],
-      forecast: feeds.forecast.status === 'ok' ? feeds.forecast.items : [],
+      ...liveData(feeds, mode),
       cameras: cameras.items,
     };
     let matched = analyzeRoutes(input);
@@ -110,7 +122,35 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       checkedAt: now.toISOString(), sources: feedMetadata({ ...feeds, cameras }),
     };
     result.storage = body.navigation === true ? 'skipped' : await persist(env.DB, result, now);
+    if (body.navigation !== true && configured(env)) {
+      try { result.lineToken = await planTicket(result, env, Boolean(body.departureAt)); }
+      catch { /* A reminder configuration issue must not prevent routing. */ }
+    }
     return result;
+  }
+
+  async function scheduled(_event, env) {
+    let snapshot;
+    await runReminders(env, client, clock, async (trip, _, now) => {
+      snapshot ??= feedLoader(env, { ...dependencies, now });
+      const feeds = await snapshot;
+      const mode = trip.mode;
+      const stops = trip.stops.map((stop,i) => ({ ...stop, name: '地點 ' + (i + 1) }));
+      const checkedAt = now.toISOString();
+      const original = analyzeRoutes({ ...liveData(feeds, mode), mode, routes: [trip.original],
+        stops, districtForPoint, departureAt: checkedAt, now }).routes[0];
+      const status = { original, mode, checkedAt, sources: feedMetadata(feeds), routes: [], recommendedIndex: null };
+      // Only contact the router when a notice actually needs an alternative.
+      const report = assessTrip(status, trip.original.path, trip.seen);
+      if (report.newKeys.length || (trip.pre && trip.pre <= +now && report.keys.length)) {
+        try {
+          const latest = await plan({ mode, stops, navigation: true }, env, now, feeds);
+          status.routes = latest.routes;
+          status.recommendedIndex = latest.recommendedIndex;
+        } catch { /* An unavailable router must not suppress an official warning. */ }
+      }
+      return status;
+    });
   }
 
   async function summaryEndpoint(url, env, now) {
@@ -143,6 +183,7 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
   }
 
   return {
+    scheduled,
     async fetch(request, env = {}) {
       const { headers, allowed } = headerValues(request, env);
       const json = (value, status = 200) => Response.json(value, { status, headers });
@@ -151,6 +192,12 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       const url = new URL(request.url);
       const now = clock();
       try {
+        if (request.method === 'POST' && url.pathname === namespace + '/line/webhook') {
+          return json(await receiveLine(request, env, event => handleLine(event, env, +now, client)));
+        }
+        if (url.pathname.startsWith(namespace + '/line/')) {
+          return json(await lineEndpoint(url.pathname.slice((namespace + '/line/').length), request, env, +now));
+        }
         if (request.method === 'GET' && url.pathname === namespace + '/health') {
           return json({ status: 'ok', version: '1', database: Boolean(env.DB),
             tdxConfigured: Boolean(env.TDX_CLIENT_ID && env.TDX_CLIENT_SECRET),

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://wmts.nlsc.gov.tw">
   <link rel="preconnect" href="https://tiles.openfreemap.org">
   <link rel="stylesheet" href="./leaflet/leaflet.css">
-  <link rel="stylesheet" href="./style.css?v=nav1">
+  <link rel="stylesheet" href="./style.css?v=line1">
   <script defer src="./leaflet/leaflet.js"></script>
   <script defer src="./icons.js?v=nav1"></script>
   <script defer src="./services.js?v=nav1"></script>
@@ -19,9 +19,10 @@
   <script defer src="./regional-nav.js"></script>
   <script defer src="./overlays.js?v=nav1"></script>
   <script defer src="./guidance.js"></script>
-  <script defer src="./app.js?v=nav1"></script>
+  <script defer src="./app.js?v=line1"></script>
   <script defer src="./navigation.js"></script>
   <script defer src="./voice.js?v=nav1"></script>
+  <script defer src="./line-reminders.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -111,6 +112,7 @@
             <button class="primary" type="submit" id="live-submit"><i data-icon="turn"></i><span>規劃路線</span></button>
             <p id="live-form-status" class="feedback" role="status" hidden></p>
           </form>
+          <button id="line-manage" class="link-btn" type="button" aria-haspopup="dialog" hidden>管理這個分頁的 LINE 提醒</button>
         </div>
         <section id="quick" class="subsection" aria-labelledby="quick-heading">
           <div class="section-head"><h2 id="quick-heading">熱門地點</h2><button id="more-places" aria-expanded="false">查看全部<i data-icon="right"></i></button></div>
@@ -122,6 +124,12 @@
           <h2 tabindex="-1" id="live-route-summary" aria-live="polite"></h2>
           <div id="arrival"></div>
           <button class="primary" id="nav-start"><i data-icon="turn"></i><span>開始導航</span></button>
+          <p id="line-restored" class="feedback" role="status" hidden></p>
+          <button id="line-open" type="button" aria-haspopup="dialog" aria-controls="line-dialog">
+            <span class="line-label">LINE</span>
+            <span><strong id="line-title">行程提醒</strong><small>行前通知、突發事件與繞路建議</small></span>
+            <i data-icon="right"></i>
+          </button>
           <div id="live-route-options" aria-label="候選路線"></div>
           <p id="live-route-note" class="feedback" hidden></p>
           <p id="nav-coverage" class="feedback" hidden></p>
@@ -163,6 +171,40 @@
       <p class="live-field-message" role="status" hidden></p>
     </div>
   </template>
+  <dialog id="line-dialog" aria-labelledby="line-heading">
+    <h2 id="line-heading"><span class="line-label">LINE</span>行程提醒</h2>
+    <p id="line-trip"></p>
+    <p id="line-status" role="status" hidden></p>
+    <div id="line-settings">
+      <label for="line-lead">行前提醒</label>
+      <select id="line-lead" aria-describedby="line-time-hint">
+        <option value="0">不接收行前提醒</option>
+        <option value="10">出發前 10 分鐘</option>
+        <option value="15">出發前 15 分鐘</option>
+        <option value="30" selected>出發前 30 分鐘</option>
+        <option value="60">出發前 60 分鐘</option>
+      </select>
+      <p id="line-time-hint"></p>
+      <button type="button" class="link-btn" id="line-schedule">調整出發時間<i data-icon="right"></i></button>
+      <label class="line-toggle"><input id="line-incidents" type="checkbox" checked>突發事件與繞路建議</label>
+      <p>出發前 60 分鐘起，比對原路線上的壅塞、道路事件與天氣警示，至預計抵達後 15 分鐘，最晚到出發後 3 小時。系統不追蹤你目前的位置。</p>
+      <p id="line-privacy">建立提醒後，系統加密暫存行程座標及 LINE 收件識別，另保存排程所需資料，到期清除。改行程請取消後重新設定。</p>
+      <button id="line-create" class="primary" type="button" disabled>同意並取得綁定碼</button>
+    </div>
+    <div id="line-subscription" hidden>
+      <div id="line-bind" hidden>
+        <p id="line-instructions"></p>
+        <div id="line-phrase"><code id="line-code"></code><button id="line-copy" type="button">複製</button></div>
+        <a class="primary" id="line-chat" target="_blank" rel="noopener noreferrer" hidden>開啟 LINE 送出綁定碼<i data-icon="external"></i></a>
+      </div>
+      <p id="line-until"></p>
+      <div class="actions">
+        <button id="line-check" class="secondary" type="button">確認綁定</button>
+        <button id="line-cancel" type="button">取消這筆提醒</button>
+      </div>
+      <p>修改行程請取消後重新設定。關閉分頁後，仍可在官方帳號傳送「取消提醒」取消全部提醒。</p>
+    </div>
+  </dialog>
   <dialog id="voice" aria-labelledby="voice-title" aria-describedby="voice-notice">
     <h2 id="voice-title"><i data-icon="mic"></i>語音導航</h2>
     <div class="voice-header">
@@ -240,6 +282,9 @@
     <h3>語音導航</h3>
     <p>停妥後點「語音導航」，說「去台北 101」或「先去北車再去士林夜市」。按「繼續說」可修改行程，例如「最後改去中正紀念堂」。遇到同名地點時可說「第二個」。確認後直接在本站導航。未指定起點時會使用目前位置。偏離路線後會重新規劃。定位穩定、網頁在前景時，約每兩分鐘會從目前位置比對路況和警示，必要時自動改道。沒有較佳替代路線時仍須留意官方公告。</p>
     <p>語音可用性依瀏覽器而定，也可以打字。語音由瀏覽器的辨識服務處理，本站不儲存錄音或對話。已存地點以代號交給 Gemini，需要定位時會用地址搜尋 Photon。關閉視窗即清除對話。</p>
+    <h3>LINE 行程提醒</h3>
+    <p>規劃臺北市內行程後，點選「LINE 行程提醒」。可選出發前 10、15、30 或 60 分鐘通知，或只接收突發事件。加入官方帳號好友，在一對一聊天室送出綁定碼。變更路線須取消後重新設定，在 LINE 傳「取消提醒」即可取消全部。</p>
+    <p>每隔約 3 分鐘比對原定路線，沒有追蹤手機位置。一般突發通知間隔至少 10 分鐘，緊急封路、道路淹水、淹水警戒及颱風除外。資料更新或訊息額度可能影響通知。提醒內的連結可查閱行程，請勿轉傳。出發前仍應確認最新通報及現場管制。</p>
     <h3>路況與警示範圍</h3>
     <p>規劃前可開啟臺北市路況與警示，或查看地圖內的道路攝影機。規劃後，圖層改為沿途資料。藍線代表所選路線，彩色路段可點開查看車速與量測時間。</p>
     <p>臺北市支援道路事件、豪雨、淹水及颱風警示與改時建議。跨市行程查詢部分國道、省道、臺北市路段和目前的豪雨特報。新北市區道路車速尚無資料。實際通行請以現場管制及官方公告為準。</p>

@@ -335,6 +335,35 @@ dialog .actions .primary { flex-grow: 1.4; }
 }
 #nav-start { width: 100%; margin: 14px 0 4px; }
 #nav-start:disabled { background: #62748d; box-shadow: none; }
+main.guiding :is(#line-open, #line-restored) { display: none; }
+#line-open {
+  display: flex; width: 100%; margin-top: 8px; padding: 10px 12px; gap: 11px;
+  justify-content: flex-start; text-align: left; color: #164334;
+  background: #f0fbf5; border: 1px solid #c9e8d7; border-radius: 13px;
+}
+#line-open:hover { background: #e1f8ec; color: #035f37; }
+#line-open small { display: block; font-size: 12px; font-weight: 500; color: #436756; }
+#line-open svg { margin-left: auto; width: 17px; }
+.line-label {
+  font-size: 12px; font-weight: 800; line-height: 1; padding: 8px 6px;
+  border-radius: 8px; color: white; background: #087946;
+}
+#line-manage { width: 100%; min-height: 38px; color: #087946; }
+#line-dialog { overflow-wrap: anywhere; }
+#line-dialog #line-trip { color: var(--ink); font-weight: 650; }
+#line-dialog #line-status:not(.error) { color: #155533; background: #eaf9f1; }
+#line-lead { border: 1px solid #c9d5e5; width: 100%; height: 44px; border-radius: 10px; background: white; font-size: 16px; padding: 0 10px; }
+#line-schedule { min-height: 34px; }
+#line-schedule .icon { width: 15px; }
+#line-dialog .line-toggle { display: flex; gap: 10px; align-items: center; padding-top: 13px; border-top: 1px solid var(--line); cursor: pointer; }
+#line-incidents { width: 20px; height: 20px; margin: 0; accent-color: #087946; padding: 0; }
+#line-privacy { font-size: 13px; padding: 10px 12px; background: #f4f7fa; border-radius: 10px; }
+#line-create, #line-chat { width: 100%; min-height: 46px; margin-top: 6px; background: #087946; color: white; }
+#line-create:hover:enabled, #line-chat:hover { background: #026339; }
+#line-phrase { display: flex; gap: 10px; align-items: center; justify-content: space-between; background: #eef7f3; padding: 6px 12px; border-radius: 10px; margin: 12px 0; }
+#line-code { font-size: 17px; font-weight: 700; user-select: all; }
+#line-copy { color: #006138; min-height: 38px; flex-shrink: 0; }
+#line-cancel { color: #a82c29; min-height: 44px; }
 .live-route-choice small { display: block; color: #984005; margin-top: 3px; font-weight: 500; }
 main.guiding #collapse, main.guiding #sheet-grip, main.guiding #quick,
 main.guiding #results > .section-head, main.guiding #nav-start, main.guiding #live-route-options,
