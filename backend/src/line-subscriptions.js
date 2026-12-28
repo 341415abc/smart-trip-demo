@@ -83,47 +83,82 @@ export async function lineEndpoint(action, request, env, now) {
       .bind(body.id, hash).first();
     return removed ? { status: 'cancelled' } : expired;
   }
-  const row = await env.DB.prepare('SELECT expires_ms,owner_hash,bind_until FROM line_reminders WHERE id=? AND manage_hash=?')
+  const row = await env.DB.prepare('SELECT expires_ms,owner_hash,bind_until,payload FROM line_reminders WHERE id=? AND manage_hash=?')
     .bind(body.id, hash).first();
   if (!row || row.expires_ms <= now || (!row.owner_hash && row.bind_until <= now)) return expired;
-  return { status: row.owner_hash ? 'active' : 'pending', expiresAt: iso(row.expires_ms) };
+  if (!row.owner_hash) return { status: 'pending', expiresAt: iso(row.expires_ms) };
+  const trip = await unseal(env, body.id, row.payload);
+  const confirmation = trip.confirmation ?? (trip.confirmBy > now ? 'sending' : 'unknown');
+  return { status: 'active', confirmation, expiresAt: iso(row.expires_ms) };
+}
+
+async function listReminders(env, owner, now) {
+  const { results } = await env.DB.prepare(
+    'SELECT id,payload,departure_ms,expires_ms FROM line_reminders WHERE owner_hash=? AND expires_ms>? ORDER BY departure_ms LIMIT 4'
+  ).bind(owner, now).all();
+  if (!results.length) return '智慧出遊｜目前沒有已綁定且有效的提醒。請在網站規劃路線，點「LINE 行程提醒」取得新綁定碼。';
+  const lines = ['智慧出遊｜已綁定 ' + results.length + ' 筆提醒（臺灣時間）'];
+  const display = ms => new Date(ms + 8 * 60 * minute).toISOString().slice(5,16).replace('T',' ').replace('-','/');
+  for (const row of results) {
+    const trip = await unseal(env, row.id, row.payload);
+    lines.push(display(row.departure_ms) + ' 出發');
+    if (trip.pre && row.departure_ms > now) {
+      lines.push(trip.pre > now ? '行前通知 ' + display(trip.pre) : '行前通知時間已到。');
+    }
+    if (trip.watchFrom != null) lines.push('突發事件提醒至 ' + display(row.expires_ms));
+    else if (!trip.pre || row.departure_ms <= now) lines.push('本次行前通知時間已過。');
+  }
+  lines.push('傳「取消提醒」可取消全部提醒。');
+  return lines.join('\n');
 }
 
 export async function handleLine(event, env, now, client) {
   if (!configured(env)) return;
   if (event.type !== 'unfollow' && (event.type !== 'message' || event.message?.type !== 'text')) return;
-  const text = String(event.message?.text || '').trim();
+  const text = String(event.message?.text || '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   const user = event.source.userId;
   const owner = await digest('line-user:' + user);
   const reply = value => client.reply(env, event.replyToken, value);
+  if (event.type === 'message' && text === '我的提醒') return reply(await listReminders(env, owner, now));
   if (event.type === 'unfollow' || text === '取消提醒') {
     await env.DB.prepare('DELETE FROM line_reminders WHERE owner_hash=?').bind(owner).run();
     if (event.type !== 'unfollow') await reply('已取消這個 LINE 帳號的所有智慧出遊提醒。');
     return;
   }
-  const match = text.match(/^綁定\s+([A-Z2-9]{12})$/i);
-  if (!match) return;
-  const hash = await digest(match[1].toUpperCase());
+  if (!/^[綁绑]定/.test(text)) return;
+  const code = text.slice(2).replace(/^\s*:?/, '').replace(/\s/g, '').toUpperCase();
+  if (!/^[A-HJ-NP-Z2-9]{12}$/.test(code)) {
+    return reply('綁定碼格式不完整。請從智慧出遊複製「綁定」和後面的 12 碼，一起傳到這裡。');
+  }
+  const hash = await digest(code);
   const row = await env.DB.prepare(
     'SELECT * FROM line_reminders WHERE bind_hash=? AND owner_hash IS NULL AND bind_until>? AND expires_ms>?'
   ).bind(hash, now, now).first();
   if (!row) {
-    if (!event.deliveryContext?.isRedelivery) await reply('綁定碼無效、已使用或已過期。請回智慧出遊確認或重新建立。');
+    if (!event.deliveryContext?.isRedelivery) await reply('綁定碼無效、已使用或已過期。傳「我的提醒」查詢，若沒有有效的提醒，請回網站重新建立。');
     return;
   }
   const trip = await unseal(env, row.id, row.payload);
   trip.user = user;
   trip.open = random();
+  // Keep the scheduler from rewriting the encrypted payload while we record
+  // the reply outcome. A terminated request releases this short lease by time.
+  trip.confirmBy = now + 20000;
   // A racing second message cannot take over a previously bound trip.
   const bound = await env.DB.prepare(
-    'UPDATE line_reminders SET bind_hash=NULL,owner_hash=?,open_hash=?,payload=? WHERE id=? AND bind_hash=? '
+    'UPDATE line_reminders SET bind_hash=NULL,owner_hash=?,open_hash=?,payload=?,lease_until=? WHERE id=? AND bind_hash=? '
     + 'AND owner_hash IS NULL AND (SELECT COUNT(*) FROM line_reminders WHERE owner_hash=? AND expires_ms>?) < 4 RETURNING id'
-  ).bind(owner, await digest(trip.open), await seal(env, row.id, trip), row.id, hash, owner, now).first();
+  ).bind(owner, await digest(trip.open), await seal(env, row.id, trip), trip.confirmBy, row.id, hash, owner, now).first();
   if (!bound) return reply('未能綁定。請確認綁定碼是否已使用，每人同時最多可有 4 筆提醒。');
   const notes = ['智慧出遊已綁定本次行程。'];
   if (trip.pre) notes.push(trip.pre > now ? '預計 ' + clockText(trip.pre) + ' 行前通知。' :
     row.departure_ms > now ? '即將補發行前通知。' : '已超過出發時間，略過行前通知。');
   if (trip.watchFrom) notes.push('突發事件將比對原路線至 ' + clockText(row.expires_ms) + '。');
-  notes.push('時間均為臺灣時間。傳「取消提醒」可取消全部提醒。');
-  await reply(notes.join('\n'));
+  notes.push('時間均為臺灣時間。傳「我的提醒」可查詢，傳「取消提醒」可取消全部提醒。');
+  trip.confirmation = await reply(notes.join('\n'));
+  const until = trip.confirmBy;
+  delete trip.confirmBy;
+  await env.DB.prepare(
+    'UPDATE line_reminders SET payload=?,lease_until=0 WHERE id=? AND owner_hash=? AND lease_until=? AND lease_id IS NULL'
+  ).bind(await seal(env, row.id, trip), row.id, owner, until).run();
 }

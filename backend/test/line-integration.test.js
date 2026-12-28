@@ -48,7 +48,7 @@ function route(distance, duration, via, name) {
   };
 }
 
-function fixture(t, onPush = () => Response.json({})) {
+function fixture(t, onPush = () => Response.json({}), onReply = () => Response.json({})) {
   const { sqlite, DB } = database(t);
   const env = {
     DB, LINE_DATA_KEY: randomBytes(32).toString('base64'), LINE_BOT_ID: '@example',
@@ -56,7 +56,7 @@ function fixture(t, onPush = () => Response.json({})) {
   };
   const userId = 'U' + randomBytes(16).toString('hex');
   const token = randomUUID();
-  const pushes = [], incidents = [];
+  const pushes = [], replies = [], incidents = [];
   t.mock.timers.enable({ apis: ['Date'], now: base });
   const clock = () => new Date();
   const source = items => ({ status: items.length ? 'ok' : 'empty', items, updatedAt: clock().toISOString() });
@@ -73,6 +73,8 @@ function fixture(t, onPush = () => Response.json({})) {
       ] });
     }
     assert.equal(url.origin, 'https://api.line.me');
+    // workerd only accepts 'follow' and 'manual'. Never redirect the secret or token.
+    assert.equal(req.redirect, 'manual');
     if (url.pathname === '/oauth2/v3/token') {
       const form = new URLSearchParams(await req.text());
       assert.equal(form.get('client_id'), env.LINE_CHANNEL_ID);
@@ -80,7 +82,10 @@ function fixture(t, onPush = () => Response.json({})) {
       return Response.json({ access_token: token, expires_in: 900 });
     }
     assert.equal(req.headers.get('authorization'), 'Bearer ' + token);
-    if (url.pathname === '/v2/bot/message/reply') return Response.json({});
+    if (url.pathname === '/v2/bot/message/reply') {
+      replies.push((await req.json()).messages[0].text);
+      return onReply(req, replies.length);
+    }
     assert.equal(url.pathname, '/v2/bot/message/push');
     pushes.push(await req.json());
     return onPush(req, pushes.length);
@@ -124,7 +129,7 @@ function fixture(t, onPush = () => Response.json({})) {
     t.mock.timers.setTime(base + at * minute);
     await worker.scheduled({}, env);
   }
-  return { sqlite, userId, pushes, incidents, subscriptionInput, subscribe, send, post, webhook, run };
+  return { sqlite, userId, pushes, replies, incidents, subscriptionInput, subscribe, send, post, webhook, run };
 }
 
 test('LINE binds only the signed sender, sends one scheduled notice and rechecks the original route for closures', async t => {
@@ -137,6 +142,8 @@ test('LINE binds only the signed sender, sends one scheduled notice and rechecks
   assert.equal(await status(), 'pending');
   assert.equal((await f.webhook(phrase)).status, 200);
   assert.equal(await status(), 'active');
+  assert.equal((await f.send('line/check', handle)).confirmation, 'accepted');
+  assert.match(f.replies[0], /智慧出遊已綁定本次行程/);
   assert.doesNotMatch(row(), /25\.04867|121\.523924|臺北車站|士林夜市/);
   assert.equal(row().includes(f.userId), false);
   assert.equal(row().includes(handle.manageToken), false);
@@ -173,6 +180,54 @@ test('LINE binds only the signed sender, sends one scheduled notice and rechecks
   await f.run(85);
   assert.equal(f.pushes.length, 2);
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM plan_summaries').get().n, 1);
+});
+
+test('LINE answers a status check only for its sender and handles pasted binding text', async t => {
+  const f = fixture(t);
+  const { handle, code } = await f.subscribe();
+  await f.webhook('綁定：123');
+  assert.match(f.replies.at(-1), /12 碼/);
+  assert.equal((await f.send('line/check', handle)).status, 'pending');
+  await f.webhook('綁定\u200b' + code.slice(0, 6).toLowerCase() + '　' + code.slice(6));
+  assert.match(f.replies.at(-1), /已綁定本次行程/);
+  await f.webhook('我的提醒', undefined, 'U' + 'c'.repeat(32));
+  assert.match(f.replies.at(-1), /沒有已綁定/);
+  await f.webhook('我的提醒');
+  assert.match(f.replies.at(-1), /已綁定 1 筆[\s\S]*13:30 出發[\s\S]*13:00[\s\S]*突發事件/);
+  assert.doesNotMatch(f.replies.at(-1), /臺北車站|士林夜市|25\.04867|121\.523924|https:/);
+  await f.run(300);
+  await f.webhook('我的提醒');
+  assert.match(f.replies.at(-1), /沒有已綁定/);
+  assert.equal(f.pushes.length, 0);
+});
+
+test('LINE binding survives an unconfirmed reply and the original notification can still be sent', async t => {
+  const f = fixture(t, undefined, () => new Response(null, { status: 429 }));
+  const { handle, phrase } = await f.subscribe();
+  assert.equal((await f.webhook(phrase)).status, 200);
+  const status = await f.send('line/check', handle);
+  assert.equal(status.status, 'active');
+  assert.equal(status.confirmation, 'unknown');
+  assert.equal(f.replies.length, 1);
+  assert.equal(f.pushes.length, 0);
+  await f.run(60);
+  assert.equal(f.pushes.length, 1);
+  assert.match(f.pushes[0].messages[0].text, /行前提醒/);
+});
+
+test('LINE cancellation during the acknowledgement cannot be overwritten by the reply', async t => {
+  let handle;
+  const f = fixture(t, undefined, async () => {
+    assert.equal((await f.send('line/check', handle)).confirmation, 'sending');
+    assert.equal((await f.send('line/cancel', handle)).status, 'cancelled');
+    return Response.json({});
+  });
+  const r = await f.subscribe();
+  handle = r.handle;
+  await f.webhook(r.phrase);
+  assert.equal((await f.send('line/check', handle)).status, 'expired');
+  await f.run(60);
+  assert.equal(f.pushes.length, 0);
 });
 
 test('LINE rejects route substitution and clears expired subscriptions before sending', async t => {

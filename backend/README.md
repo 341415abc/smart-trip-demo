@@ -49,9 +49,12 @@ Worker 共用 D1 內近期的公開 TDX 車速和道路事件快照，並依授�
 1. 使用既有 Worker 和 D1 綁定，在同一資料庫執行 `migrations/0004_line_reminders.sql`。此檔只新增提醒表和索引。本機啟動時自動套用，整合測試使用記憶體 SQLite 與模擬 LINE。
 2. 在 Worker 秘密變數設定 `LINE_CHANNEL_ID`、`LINE_CHANNEL_SECRET`、`LINE_BOT_ID`（帶 @ 的官方帳號 ID）、`LINE_DATA_KEY`（獨立隨機 32 bytes 的標準 Base64）。資料金鑰請跨版本保留，若更換需先處理未到期訂閱。後端依 [LINE 官方文件](https://developers.line.biz/en/docs/basics/channel-access-token/) 自行申請短效權杖。請勿記錄請求內容、收件人、金鑰或完整通知連結。
 3. 部署 Worker 的 fetch 和 scheduled 入口。保留現有網域與資料庫。部署新版本後確認每分鐘一次的 Cron Trigger 已生效，單獨上傳版本不會更新排程。若更換網站網址，同步調整 `src/line-scheduler.js` 中的站內連結。
-4. 在 LINE Developers 的 Messaging API 將 Webhook 設為該 Worker 的 `/api/v1/line/webhook`，按 Verify 並啟用。後端會檢查原始請求的 [LINE 簽章](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/)，只處理一對一綁定、取消及封鎖事件。驗證空事件只代表接收網址正常。實際收訊須由測試者主動綁定，在 LINE 裝置端驗收。
+4. 在 LINE Developers 的 Messaging API 將 Webhook 設為該 Worker 的 `/api/v1/line/webhook`，按 Verify 並啟用。後端會檢查原始請求的 [LINE 簽章](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/)，只處理一對一綁定、查詢「我的提醒」、取消及封鎖事件。驗證空事件只代表接收網址正常。實際收訊須由測試者主動綁定，在 LINE 裝置端驗收。
+5. 在正式環境驗收時，先傳「我的提醒」測試雙向連線，再綁定公開地標行程。官方帳號的[自動回應設定](https://developers.line.biz/en/docs/messaging-api/building-bot/#settings-on-line-official-account-manager)獨立於程式的回覆。若帳號也用於其他服務，先與管理員確認是否調整。Worker 對 LINE 使用 `redirect: 'manual'`，收到重新導向時應視為失敗。測試時同時確認授權、回覆及推播，避免只測試 Webhook 空事件。
 
 網站先呼叫 `GET /api/v1/line/status`。普通規劃在服務可用時回傳有效 20 分鐘的 lineToken。以該憑證、選定路線、時間及通知選項呼叫 `POST /api/v1/line/reminders`，10 分鐘內送出「綁定」和一次性代碼才啟用。另有 POST 路徑 `/api/v1/line/check`、`/api/v1/line/cancel` 和 `/api/v1/line/open`。管理憑證限原分頁，私人連結以網址片段傳遞隨機讀取憑證，開啟後清除片段。訂閱只保存加密的停靠點、路徑、收件識別及檢查狀態，另保留查找用雜湊與必要排程欄位。綁定逾時、提醒到期由排程清除，取消即刪除。
+
+當 `check` 回傳 `active`，代表該筆已綁定。另以 `confirmation` 記錄初次回覆是否仍在傳送（`sending`）、LINE 已受理（`accepted`）或無法確認（`unknown`）。受理不保證手機已收到。回覆逾時不另發推播，以免重複通知。
 
 突發檢查從出發前一小時起每約 3 分鐘執行一次，至預計抵達後 15 分鐘，最晚出發後 3 小時。同一行程已通知的事件不重送，一般新狀況至少相隔 10 分鐘，封路、道路淹水、淹水警戒、颱風優先。行前與新事件同時到期合併一則。排程每輪最多處理 5 筆，使用資料庫鎖和 LINE 重試識別避免重複發送。網站查詢與排程共用官方資料及路線判定。請在正式帳號留意剩餘推播額度。
 

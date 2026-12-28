@@ -10,11 +10,15 @@
   const show = (message, error = false) => setStatus($('line-status'), message, error);
   const time = iso => taipeiDisplay.format(new Date(iso));
   const post = (path, body, signal = new AbortController().signal) => backendApi.post('line/' + path, body, signal);
-  let handle, ticket, trip, ready = false, busy = false, request = 0, timer;
+  let handle, ticket, trip, ready = false, busy = false, request = 0;
+  let pending = false, confirming = false, failures = 0, pollTimer;
 
   try {
     const saved = JSON.parse(sessionStorage.getItem(key));
-    if (saved?.id && saved.manageToken && Date.parse(saved.expiresAt) > Date.now()) handle = saved;
+    if (saved?.id && saved.manageToken && Date.parse(saved.expiresAt) > Date.now()) {
+      handle = saved;
+      pending = true; // Re-check on open. A reload intentionally loses the binding phrase.
+    }
     else sessionStorage.removeItem(key);
   } catch { /* In-memory management works when storage is unavailable. */ }
 
@@ -70,8 +74,27 @@
     }
   }
 
-  function showHandle(pending) {
-    clearTimeout(timer);
+  // Start the next check only after the previous request finishes. A manual check,
+  // cancellation, or a return from LINE takes precedence over the scheduled check.
+  function scheduleCheck() {
+    clearTimeout(pollTimer);
+    if (!(pending || confirming) || !handle || !dialog.open || document.hidden) return;
+    const remaining = Date.parse((pending && handle.bindBy) || handle.expiresAt) - Date.now();
+    if (remaining <= 0) {
+      $('line-bind').hidden = true;
+      show(pending ? '綁定時間已到，請確認狀態或取消後重新建立。' : '提醒時間已結束，請更新狀態。', true);
+      return;
+    }
+    const interval = Math.min(60000, 8000 * 2 ** failures);
+    pollTimer = setTimeout(() => {
+      if ((pending || confirming) && dialog.open && !document.hidden) manage('check', true);
+    }, Math.min(interval, remaining + 500));
+  }
+
+  function showHandle(waiting, confirmation) {
+    pending = waiting;
+    confirming = !waiting && confirmation === 'sending';
+    failures = 0;
     buttons();
     $('line-trip').textContent = ticket?.title || '這個分頁先前建立的提醒';
     $('line-bind').hidden = !pending || !ticket;
@@ -81,11 +104,15 @@
       if (ticket) ticket.code = '';
       $('line-chat').removeAttribute('href');
       $('line-code').textContent = '';
-      show('已綁定 LINE。關閉網站後仍可接收這筆提醒。');
+      if (confirming) return show('已綁定 LINE，正在傳送確認訊息…');
+      const uncertain = confirmation === 'failed' || confirmation === 'unknown';
+      show(uncertain
+        ? '已綁定 LINE，但未能確認官方帳號的回覆。可在聊天室傳送「我的提醒」查詢狀態。'
+        : '已綁定 LINE。關閉網站後仍可接收提醒，在聊天室傳「我的提醒」可查詢。');
       return;
     }
     if (!ticket?.code) {
-      show('等待綁定。若沒有保留綁定碼，請先取消這筆提醒後再重新建立。');
+      show('等待綁定。傳送後回到這裡確認，官方帳號的自動回覆不代表綁定成功。若沒有保留綁定碼，請取消後重新建立。');
       return;
     }
     const phrase = '綁定 ' + ticket.code;
@@ -95,19 +122,14 @@
       show('綁定時間已到，請確認狀態或取消後重新建立。', true);
       return;
     }
-    $('line-copy').textContent = '複製';
+    if ($('line-code').textContent !== phrase) $('line-copy').textContent = '複製';
     $('line-code').textContent = phrase;
     $('line-instructions').textContent = '請加入官方帳號' + (ticket.botId ? ' ' + ticket.botId : '')
       + ' 好友，再到一對一聊天室送出以下完整文字。請勿將綁定碼傳到群組。';
     const chat = $('line-chat');
     chat.hidden = !ticket.botId;
     if (ticket.botId) chat.href = 'https://line.me/R/oaMessage/' + encodeURIComponent(ticket.botId) + '/?' + encodeURIComponent(phrase);
-    show('尚未啟用。綁定碼有效 10 分鐘，請在 ' + time(until) + ' 前送出。');
-    timer = setTimeout(() => {
-      $('line-bind').hidden = true;
-      show('綁定時間已到，請確認狀態。');
-      if (dialog.open) manage('check');
-    }, until - Date.now() + 1000);
+    show('請在 ' + time(until) + ' 前送出，綁定碼最長有效 10 分鐘。傳送後回到這裡自動確認，官方帳號的自動回覆不代表綁定成功。');
   }
 
   function open() {
@@ -146,35 +168,42 @@
       const { stops, planToken, mode, departureAt, routeIndex } = trip;
       const result = await post('reminders', { stops, planToken, path: routes[routeIndex].path, mode, departureAt, routeIndex, leadMinutes, incidents: incidents.checked });
       const { id, manageToken, expiresAt, code, botId, bindBy } = result;
-      handle = { id, manageToken, expiresAt };
+      handle = { id, manageToken, expiresAt, bindBy };
       ticket = { code, botId, bindBy, title: trip.title };
       try { sessionStorage.setItem(key, JSON.stringify(handle)); } catch { /* Tab memory only. */ }
       showHandle(true);
     } catch (error) { failure(error); }
-    finally { busy = false; buttons(); }
+    finally { busy = false; buttons(); scheduleCheck(); }
   });
 
-  async function manage(action) {
+  async function manage(action, automatic = false) {
     if (!handle || busy) return;
+    clearTimeout(pollTimer);
     busy = true;
     buttons();
-    show(action === 'cancel' ? '正在取消提醒…' : '正在確認綁定…');
+    if (!automatic) show(action === 'cancel' ? '正在取消提醒…' : '正在確認綁定…');
     try {
       const {id, manageToken} = handle;
       const result = await post(action, {id, manageToken});
       if (result.status === 'pending' || result.status === 'active') {
         if (result.expiresAt) handle.expiresAt = result.expiresAt;
-        showHandle(result.status === 'pending');
+        if (automatic && pending && result.status === 'pending' && !failures) return;
+        showHandle(result.status === 'pending', result.confirmation);
       } else {
-        clearTimeout(timer);
+        pending = confirming = false;
+        failures = 0;
         handle = ticket = null;
         $('line-chat').removeAttribute('href');
         $('line-code').textContent = '';
         try { sessionStorage.removeItem(key); } catch { /* Optional. */ }
         settings(result.status === 'cancelled' ? '已取消提醒。' : '提醒或綁定碼已到期。');
       }
-    } catch (error) { failure(error); }
-    finally { busy = false; buttons(); }
+    } catch (error) {
+      if ((pending || confirming) && action === 'check') {
+        failures = Math.min(3, failures + 1);
+        show(confirming ? '已綁定 LINE，稍後會重新確認回覆狀態。' : '暫時無法確認綁定。稍後會自動重試，也可以點「確認綁定」。', true);
+      } else failure(error);
+    } finally { busy = false; buttons(); scheduleCheck(); }
   }
 
   $('line-open').addEventListener('click', open);
@@ -190,8 +219,10 @@
       $('line-copy').textContent = '已複製';
     } catch { show('請長按或選取綁定文字，再手動複製到官方帳號聊天室。'); }
   });
+  dialog.addEventListener('close', () => clearTimeout(pollTimer));
   document.addEventListener('visibilitychange', () => {
-    if (dialog.open && !document.hidden && handle) manage('check');
+    clearTimeout(pollTimer);
+    if (dialog.open && !document.hidden && (pending || confirming)) manage('check');
   });
 
   async function restore() {
