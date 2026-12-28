@@ -1,9 +1,11 @@
 'use strict';
 
-// This conversation is intentionally separate from the full planner and its history.
+// Only hand off the selected stops when the user chooses navigation or planning.
 (() => {
   const dialog = $('voice');
   const confirm = $('voice-confirm');
+  const planLine = $('voice-line');
+  const external = $('voice-external');
   const mic = $('voice-mic');
   const audio = $('voice-audio');
   const form = $('voice-form');
@@ -15,7 +17,10 @@
   const engine = $('voice-engine');
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synth = window.speechSynthesis;
-  const canListen = window.isSecureContext && Boolean(Speech);
+  const canListen = window.isSecureContext && typeof Speech === 'function';
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const inLine = /\bLine\//i.test(navigator.userAgent);
+  if (inLine) external.href = location.origin + location.pathname + '?openExternalBrowser=1';
   const aliases = new Map();
   const resolved = new Map();
   let route;
@@ -25,13 +30,15 @@
   let listener;
   let spoken;
   let listeningTimer;
+  let startTimer;
   let finalTimer;
+  let endTimer;
   let replyTimer;
   let autoReplies;
   let readAloud = Boolean(synth && window.SpeechSynthesisUtterance);
 
   function resetTarget() {
-    confirm.hidden = $('voice-handoff').hidden = true;
+    confirm.hidden = planLine.hidden = $('voice-handoff').hidden = true;
     target = null;
     stops.hidden = options.hidden = true;
     stops.replaceChildren();
@@ -59,12 +66,15 @@
   }
 
   function stopListening() {
+    clearTimeout(startTimer);
+    clearTimeout(endTimer);
+    endTimer = null;
     clearTimeout(listeningTimer);
     clearTimeout(finalTimer);
     const old = listener;
     listener = null;
     if (old) {
-      old.onend = old.onresult = old.onerror = null;
+      old.onend = old.onresult = old.onerror = old.onstart = old.onspeechend = null;
       try { old.abort(); } catch { /* Already stopped. */ }
     }
     micState(false);
@@ -108,44 +118,56 @@
     route = choices = null;
     transcript.textContent = response.textContent = text.value = '';
     transcript.hidden = true;
+    external.hidden = true;
     autoReplies = 0;
   }
 
   function captureError(reason) {
     stopListening();
     const message = {
-      'not-allowed': '麥克風未獲授權。可開啟瀏覽器的麥克風權限，或用鍵盤輸入。',
-      'service-not-allowed': '瀏覽器無法使用語音辨識，可改用鍵盤聽寫。',
+      'not-allowed': '請在瀏覽器的網站設定允許麥克風與語音辨識，再按「再說一次」。',
+      'service-not-allowed': '瀏覽器未能啟動語音辨識。',
       'audio-capture': '找不到可用的麥克風，請檢查裝置或改用鍵盤。',
       'no-speech': '沒有聽清楚，請再說一次目的地。',
-      network: '語音辨識連線失敗，請重試或改用鍵盤。',
-      unsupported: '此瀏覽器無法使用語音辨識。可以用鍵盤的麥克風聽寫，或直接打字。',
-    }[reason] || '語音辨識已中斷。請重試或改用鍵盤。';
-    if (reason !== 'no-speech') showText(true);
+      network: '語音辨識連線失敗，請檢查網路後再試。',
+      unsupported: '這個瀏覽器無法使用網頁語音辨識。',
+      timeout: '麥克風沒有啟動，請確認已允許網站使用麥克風。',
+      paused: '收音已暫停，回到網頁後請重新按麥克風。',
+    }[reason] || '語音辨識已中斷，請重試。';
+    const tips = inLine ? '請用外部瀏覽器開啟，或點下方欄位用鍵盤麥克風聽寫。'
+      : apple && ['service-not-allowed','unsupported','timeout','not-allowed'].includes(reason)
+        ? '請用 Safari 開啟並確認 Siri 已啟用，也可點下方欄位用鍵盤聽寫。'
+        : '也可點下方欄位，用鍵盤的麥克風聽寫或打字。';
+    external.hidden = !inLine;
+    showText(true);
     engine.textContent = '等待輸入';
-    reply(message, '');
+    reply(message + tips, '');
   }
 
   function finishListening() {
     const current = listener;
-    if (!current) return;
+    if (!current || endTimer != null) return;
     clearTimeout(listeningTimer);
     clearTimeout(finalTimer);
-    try { current.stop(); } catch { /* Wait for onend. */ }
-    finalTimer = setTimeout(() => {
+    clearTimeout(startTimer);
+    // Some phones emit another result from stop() without ever firing end.
+    // Those callbacks must not keep extending the deadline.
+    endTimer = setTimeout(() => {
       if (listener === current) current.onend?.();
-    }, 1800);
+    }, 1200);
+    try { current.stop(); } catch { /* Wait for onend. */ }
   }
 
   function listen(manual) {
     if (!dialog.open || document.hidden) return;
     interrupt(true);
     if (!canListen) return captureError('unsupported');
+    external.hidden = true;
     showText(false);
     if (manual) autoReplies = 1;
     transcript.textContent = '';
     transcript.hidden = true;
-    engine.textContent = '正在聆聽';
+    engine.textContent = '正在啟動麥克風';
     response.textContent = choices?.prompt || (manual
       ? (route.places.length ? '想怎麼調整行程？' : '想去哪裡？可以說「帶我去台北 101」。')
       : '請說出完整地點名稱。');
@@ -157,27 +179,54 @@
       recog.interimResults = true;
       recog.continuous = false;
       recog.maxAlternatives = 1;
-      let finalText = '';
+      let heard = '', started = false, complete = false;
+      const startedListening = () => {
+        if (listener !== recog || started) return;
+        started = true;
+        clearTimeout(startTimer);
+        engine.textContent = '正在聆聽';
+        listeningTimer = setTimeout(finishListening, 20000);
+      };
+      recog.onstart = startedListening;
+      recog.onspeechend = () => {
+        if (listener !== recog || endTimer != null) return;
+        clearTimeout(finalTimer);
+        finalTimer = setTimeout(finishListening, 1300);
+      };
       recog.onresult = event => {
         if (listener !== recog) return;
+        startedListening();
         const results = Array.from(event.results);
-        finalText = results.filter(row => row.isFinal).map(row => row[0].transcript).join(' ').trim();
-        transcript.textContent = results.map(row => row[0].transcript).join(' ').trim();
+        const phrase = results.map(row => row[0]?.transcript || '').join(' ').trim();
+        const isFinal = results.every(row => row.isFinal);
+        if (!phrase || (phrase === heard && (complete || !isFinal))) return;
+        complete = isFinal;
+        heard = phrase;
+        transcript.textContent = heard;
         transcript.hidden = false;
-        if (finalText) {
-          clearTimeout(finalTimer);
-          finalTimer = setTimeout(finishListening, 900);
-        }
+        mic.querySelector('span').textContent = '用這句規劃';
+        response.textContent = '停頓後會自動規劃，也可以按「用這句規劃」。';
+        if (endTimer != null) return;
+        // Mobile engines can stop after interim results or finalize only the first clause.
+        clearTimeout(finalTimer);
+        finalTimer = setTimeout(finishListening, complete ? 750 : 2200);
       };
-      recog.onerror = event => { if (listener === recog) captureError(event.error); };
+      recog.onerror = event => {
+        if (listener !== recog) return;
+        if (heard && endTimer != null && ['aborted', 'no-speech'].includes(event.error)) return recog.onend();
+        if (heard) text.value = heard;
+        captureError(event.error);
+      };
       recog.onend = () => {
         if (listener !== recog) return;
         stopListening();
-        if (finalText) submit(finalText, true);
+        if (heard && !document.hidden) submit(heard, true);
         else captureError('no-speech');
       };
+      startTimer = setTimeout(() => {
+        if (listener === recog && !started) captureError('timeout');
+      }, 10000);
       recog.start();
-      listeningTimer = setTimeout(finishListening, 20000);
     } catch { captureError('service-not-allowed'); }
   }
 
@@ -276,7 +325,8 @@
       const saved = aliases.get(names[i].toUpperCase());
       return saved ? { ...point, name: saved.name, localAlias: true } : point;
     });
-    confirm.hidden = $('voice-handoff').hidden = stops.hidden = false;
+    confirm.hidden = planLine.hidden = $('voice-handoff').hidden = stops.hidden = false;
+    external.hidden = true;
     const travel = route.mode === 'walking' ? '步行' : '開車';
     const description = '從' + labels[0] + '出發，' + (labels.length > 2 ? '經過' + labels.slice(1, -1).join('、') + '，' : '')
       + travel + '到' + labels.at(-1) + '。';
@@ -292,7 +342,7 @@
       let point = resolved.get(raw);
       if (!point) {
         const found = await locatePlace(raw, signal);
-        signal.throwIfAborted();
+        checkTripSignal(signal);
         if (!found.point) {
           showChoices({ ...found, raw, index: i }, allowReply);
           return;
@@ -306,7 +356,7 @@
       }
       points.push(point);
     }
-    signal.throwIfAborted();
+    checkTripSignal(signal);
     renderTarget(points);
   }
 
@@ -315,6 +365,37 @@
     resetTarget();
     engine.textContent = '尚未完成';
     reply(error.name === 'TimeoutError' || error.name === 'TypeError' ? '連線逾時或無法連線，請再試一次。' : error.message);
+  }
+
+  // When the parser stalls, only accept a first-turn command that matches
+  // known landmarks in full. Never discard a stop or infer a conversational edit.
+  function exactCommand(sentence, context) {
+    if (context.origin || context.places.length || context.focus != null) return null;
+    const clean = sentence.normalize('NFKC').replace(/\s+/gu, '').replace(/[.!?。！？]+$/u, '');
+    const pair = clean.match(/^[從从由](.+?)[,、]?(?:到|去|前往)(.+)$/u);
+    const origin = pair ? pair[1] : '';
+    const place = pair ? pair[2] : clean.replace(/^(?:請)?(?:幫我|我要|帶我)?(?:導航到|前往|去|到)?/u, '');
+    const from = origin && directPlace(origin), to = directPlace(place);
+    if ((origin && !from) || !to || from === to) return null;
+    return { parser: 'local', action: 'navigate', origin, places: [place], mode: context.mode };
+  }
+
+  async function parseTurn(sentence, context, signal) {
+    const known = exactCommand(sentence, context);
+    const request = new AbortController();
+    const cancel = () => request.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    const deadline = known ? setTimeout(cancel, 4000) : null;
+    try {
+      const data = await backendApi.post('parse', { parser: 'voice', sentence, context }, request.signal);
+      return known && data.action === 'clarify' ? known : data;
+    } catch (error) {
+      if (signal.aborted || !known) throw error;
+      return known;
+    } finally {
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', cancel);
+    }
   }
 
   async function submit(sentence, byVoice) {
@@ -339,14 +420,14 @@
     }, 4200);
     try {
       const context = { ...route, ...(choices ? { focus: choices.index } : {}) };
-      const data = await backendApi.post('parse', { parser: 'voice', sentence: maskTurn(sentence), context }, signal);
-      signal.throwIfAborted();
-      engine.textContent = data.parser === 'gemini' ? 'Gemini 已解析' :
+      const data = await parseTurn(maskTurn(sentence), context, signal);
+      checkTripSignal(signal);
+      engine.textContent = data.parser === 'gemini' ? 'Gemini 已解析' : data.parser === 'local' ? '已比對內建地標' :
         ({ private_input: '隱私保護 · 規則解析', rate_limited: 'Gemini 額度受限 · 規則解析' })[data.fallback] || 'Gemini 暫時無法使用 · 規則解析';
       if (data.action === 'cancel') return dialog.close();
       if (data.action !== 'navigate' || !Array.isArray(data.places) || !data.places.length || data.places.length > 4) {
         const prompt = data.parser === 'gemini' ? '想去哪裡？請說完整地名，最多可加三個途經點。'
-          : '目前只能辨識簡單地名，請重新開始並說出一個目的地。';
+          : '請說一個目的地，或說「從台北車站到士林夜市」這類明確的行程。';
         return reply(prompt, prompt, byVoice && data.parser === 'gemini');
       }
       if ([data.origin, ...data.places].some(p => /z\d+x/i.test(p) && !aliases.has(p.toUpperCase()))) {
@@ -369,7 +450,11 @@
     openDialog('voice');
     listen(true);
   });
-  mic.addEventListener('click', () => listener ? finishListening() : listen(true));
+  mic.addEventListener('click', () => {
+    if (!listener) return listen(true);
+    if (!transcript.hidden && transcript.textContent.trim()) return submit(transcript.textContent, true);
+    finishListening();
+  });
   audio.addEventListener('click', () => {
     readAloud = !readAloud;
     audio.setAttribute('aria-pressed', String(readAloud));
@@ -378,6 +463,7 @@
   });
   $('voice-keyboard').addEventListener('click', () => {
     if (listener) {
+      if (!transcript.hidden) text.value = transcript.textContent;
       stopListening();
       engine.textContent = '等待輸入';
       response.textContent = '請輸入想去的地點。';
@@ -409,7 +495,28 @@
     dialog.close();
     window.tripNavigation.begin(points, travel, readAloud);
   });
+  planLine.addEventListener('click', () => {
+    if (!target || planLine.hidden) return;
+    const points = target;
+    const travel = route.mode;
+    stopAudio();
+    dialog.close();
+    selectMode(travel);
+    replaceFields(points.map(point => point || { name: '' }));
+    openPlanner();
+    // Preserve a previously selected future departure. Starting GPS navigation
+    // remains a separate one-tap action for immediate departure.
+    if (points[0]) planForLine();
+    else locate(fields[0], planForLine);
+  });
   dialog.addEventListener('close', () => { if (!dialog.open) cleanup(); });
-  document.addEventListener('visibilitychange', () => { if (dialog.open && document.hidden) dialog.close(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!dialog.open || !document.hidden) return;
+    stopAudio();
+    if (listener) {
+      if (!transcript.hidden) text.value = transcript.textContent;
+      captureError('paused');
+    }
+  });
   window.addEventListener('pagehide', () => { if (dialog.open) dialog.close(); cleanup(); });
 })();

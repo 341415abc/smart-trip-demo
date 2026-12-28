@@ -128,6 +128,7 @@ window.tripNavigation = (() => {
     $('nav-gps').textContent = '已抵達';
     $('nav-end').textContent = '完成';
     $('nav-follow').disabled = true;
+    $('nav-line').disabled = true;
     $('route-layer-refresh').disabled = true;
     offer();
     message('');
@@ -211,6 +212,7 @@ window.tripNavigation = (() => {
     s.target = null;
     s.updated = lastComparisonAt;
     $('nav-details').disabled = false;
+    $('nav-line').disabled = false;
     $('nav-retry').hidden = true;
     const alerts = [...new Set([...(route.alerts || []).map(a => a.title), ...(route.regionalWarnings || [])])];
     const delay = route.trafficDelay ?? route.regionalDelay;
@@ -385,6 +387,7 @@ window.tripNavigation = (() => {
     openPlanner();
     map.invalidateSize({pan:false});
     $('nav-details').disabled = true;
+    $('nav-line').disabled = true;
     $('nav-end').textContent = '結束導航';
     $('nav-follow').disabled = false;
     $('nav-follow').querySelector('span').textContent = '跟隨定位';
@@ -434,6 +437,16 @@ window.tripNavigation = (() => {
     else watch(s);
   });
   window.addEventListener('pagehide', () => stop(false));
-  return { begin, stop, follow, unfollow, details, get active() { return !!session; },
+  function reminderTrip() {
+    const s = session;
+    if (!s || !live(s) || !s.route || s.route !== routes[chosen] || s.request) return null;
+    return {
+      title: s.points.map(point => point.name).join(' → ') + ' · 現在出發',
+      supported: Boolean(backendPlan), blocked: Boolean(s.route.blocked),
+      stops: s.points.map(({ lat, lng }) => ({ lat, lng })), path: s.route.path,
+      planToken: backendPlan?.lineToken, routeIndex: chosen, mode: s.travel, departureAt: null,
+    };
+  }
+  return { begin, stop, follow, unfollow, details, reminderTrip, get active() { return !!session; },
     refresh: () => { if (session) replan(session, 'manual'); } };
 })();

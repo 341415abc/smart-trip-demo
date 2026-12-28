@@ -132,6 +132,43 @@ function fixture(t, onPush = () => Response.json({}), onReply = () => Response.j
   return { sqlite, userId, pushes, replies, incidents, subscriptionInput, subscribe, send, post, webhook, run };
 }
 
+test('navigation omits LINE tickets by default or without a boolean opt-in and never writes a summary', async t => {
+  const f = fixture(t);
+  for (const includeLineTicket of [undefined, false, 'true', 1]) {
+    const plan = await f.send('plan', { stops, mode: 'driving', navigation: true, includeLineTicket });
+    assert.equal(plan.storage, 'skipped');
+    assert.equal(Object.hasOwn(plan, 'lineToken'), false);
+    t.mock.timers.tick(2000); // Move beyond the shared router's rate limit.
+  }
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM plan_summaries').get().n, 0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM line_reminders').get().n, 0);
+});
+
+test('a requested navigation ticket binds the selected alternative for incidents without recording summaries', async t => {
+  const f = fixture(t);
+  const plan = await f.send('plan', { stops, mode: 'driving', departureAt: null, navigation: true, includeLineTicket: true });
+  assert.equal(plan.storage, 'skipped');
+  assert.ok(plan.lineToken);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM line_reminders').get().n, 0);
+  const input = {
+    mode: 'driving', stops: stops.map(({ lat, lng }) => ({ lat, lng })), departureAt: null,
+    leadMinutes: 0, incidents: true, routeIndex: 1, path: plan.routes[1].path, planToken: plan.lineToken,
+  };
+  assert.equal((await f.post('line/reminders', { ...input, path: plan.routes[0].path })).status, 422);
+  const { code, id, manageToken } = await f.send('line/reminders', input);
+  assert.equal((await f.webhook('綁定 ' + code)).status, 200);
+  assert.equal((await f.send('line/check', { id, manageToken })).status, 'active');
+  f.incidents.push({
+    id: 'selected-route', type: 'closure', title: '測試路段封閉', mustAvoid: true, radiusM: 25,
+    lat: 25.06853, lng: 121.523, startsAt: iso(1), endsAt: iso(20),
+  });
+  await f.run(3);
+  assert.equal(f.pushes.length, 1);
+  assert.match(f.pushes[0].messages[0].text, /突發事件提醒/);
+  assert.match(f.pushes[0].messages[0].text, /替代路線.*原道路/);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM plan_summaries').get().n, 0);
+});
+
 test('LINE binds only the signed sender, sends one scheduled notice and rechecks the original route for closures', async t => {
   const f = fixture(t);
   const { handle, phrase, code } = await f.subscribe();

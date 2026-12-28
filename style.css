@@ -237,8 +237,12 @@ dialog .actions .primary { flex-grow: 1.4; }
 #voice-stops strong, #voice-stops small { display: block; }
 #voice-stops small { color: #52637e; margin-top: 3px; }
 #voice-options button { display: block; text-align: left; background: white; border-radius: 10px; padding: 12px; margin-top: 8px; width: 100%; }
-#voice-confirm { display: flex; min-height: 55px; text-align: center; font-size: 17px; }
+#voice-confirm { display: flex; width: 100%; min-height: 55px; text-align: center; font-size: 17px; }
+#voice-line { width: 100%; min-height: 48px; margin-top: 9px; border: 1px solid #b7e1ca; border-radius: 13px; background: #f0fbf5; color: #075f3e; }
+#voice-line:hover { background: #e1f8ec; }
+#voice-external { display: block; text-align: center; font-weight: 650; padding: 11px 6px; }
 .voice-controls { margin-top: 13px; flex-wrap: wrap; }
+#voice-mic[hidden] ~ #voice-cancel { display: none; }
 .voice-controls button { min-height: 44px; font-size: 14px; }
 #voice-mic { color: #194dbf; padding: 10px 12px; }
 #voice-mic[aria-pressed=true] { background: #ffebe9; color: #b6251a; }
@@ -396,6 +400,11 @@ main.guiding #trip-title { margin-top: 0; font-size: 14px; color: var(--sub); }
 .nav-controls button { min-height: 43px; flex: 1; background: #eff4ff; color: #134dac; font-size: 14px; border-radius: 11px; gap: 4px; }
 .nav-controls svg { width: 17px; height: 17px; }
 .nav-controls #nav-end { background: #fff0ee; color: #b1232b; }
+.nav-controls #nav-line { background: #e3f7ec; color: #06633e; white-space: nowrap; }
+@media (max-width: 384px) {
+  .nav-controls svg { display: none; }
+  .nav-controls { gap: 4px; }
+}
 #nav-retry { width: 100%; margin-top: 10px; background: #174ebb; color: white; }
 .nav-location { border: 4px solid white; background: #175bf4; border-radius: 50%; box-shadow: 0 0 0 6px #175bf432, 0 3px 9px #132b65a1; }
 .nav-location span { display: block; height: 100%; position: relative; }
@@ -423,8 +432,5 @@ main.guiding #trip-title { margin-top: 0; font-size: 14px; color: var(--sub); }
   main.guiding .map-actions { left: 315px; }
   main.guiding .layer-switch label { font-size: 0; gap: 0; }
   main.guiding .map-tools { bottom: 32px; }
-}
-@media (max-width: 348px) {
-  .nav-controls svg { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

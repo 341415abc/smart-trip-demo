@@ -10,7 +10,7 @@
   const show = (message, error = false) => setStatus($('line-status'), message, error);
   const time = iso => taipeiDisplay.format(new Date(iso));
   const post = (path, body, signal = new AbortController().signal) => backendApi.post('line/' + path, body, signal);
-  let handle, ticket, trip, ready = false, busy = false, request = 0;
+  let handle, ticket, trip, navigating = false, ready = false, busy = false, request = 0;
   let pending = false, confirming = false, failures = 0, pollTimer;
 
   try {
@@ -28,12 +28,20 @@
     $('line-settings').hidden = Boolean(handle) || !trip;
     $('line-subscription').hidden = !handle;
     $('line-check').disabled = $('line-cancel').disabled = busy;
-    $('line-schedule').disabled = lead.disabled = incidents.disabled = busy;
+    $('line-schedule').hidden = lead.hidden = dialog.querySelector('label[for="line-lead"]').hidden = navigating;
+    $('line-schedule').disabled = lead.disabled = busy || navigating;
+    incidents.disabled = busy;
     create.disabled = busy || !ready || (!Number(lead.value) && !incidents.checked);
   }
   buttons();
 
   function configureTiming(reset) {
+    if (navigating) {
+      lead.value = '0';
+      $('line-time-hint').textContent = '導航中只能訂閱突發事件。提醒依這次選定的路線發送，改道後請取消並重新設定。請停妥後操作。';
+      buttons();
+      return;
+    }
     const at = trip.departureAt ? Date.parse(trip.departureAt) : 0;
     const minutes = (at - Date.now() - 30000) / 60000;
     for (const opt of lead.options) opt.disabled = Number(opt.value) > 0 && Number(opt.value) > minutes;
@@ -51,10 +59,10 @@
     const current = ++request;
     ready = false;
     buttons();
-    $('line-trip').textContent = trip ? trip.title : '請先規劃路線。';
+    $('line-trip').textContent = trip ? trip.title : navigating ? '目前沒有可訂閱的導航路線。' : '請先規劃路線。';
     if (!trip) {
       $('line-settings').hidden = true;
-      show(message);
+      show(message + (navigating ? '請確認導航已有路線，再關閉並重新開啟提醒。' : ''));
       return;
     }
     incidents.checked = true;
@@ -65,6 +73,7 @@
     try {
       const status = await backendApi.get('line/status');
       if (current !== request || handle) return;
+      if (!routeStillSelected()) return;
       ready = Boolean(status.ready && trip.planToken);
       show(message + (!status.ready ? 'LINE 推播尚未開放，目前可先查看提醒設定。'
         : !trip.planToken ? '請重新規劃路線後再建立提醒。' : ''), !ready);
@@ -132,14 +141,43 @@
     show('請在 ' + time(until) + ' 前送出，綁定碼最長有效 10 分鐘。傳送後回到這裡自動確認，官方帳號的自動回覆不代表綁定成功。');
   }
 
-  function open() {
-    if (busy) return openDialog(dialog.id);
-    trip = routes[chosen] && planner.classList.contains('showing-results') ? {
+  // A GPS refresh can replace the route while the reminder dialog is open.
+  // Snapshot the signed path together with its own stops, token and route index.
+  function selectedTrip() {
+    if (navigating) return window.tripNavigation?.reminderTrip?.() ?? null;
+    return routes[chosen] && planner.classList.contains('showing-results') ? {
       title: $('trip-title').textContent + ' · ' + $('departure-text').textContent,
       supported: Boolean(backendPlan), blocked: routes[chosen].blocked,
       stops: fields.map(({selection}) => ({lat: selection.lat, lng: selection.lng})),
-      planToken: backendPlan?.lineToken, routeIndex: chosen, mode,
+      planToken: backendPlan?.lineToken, routeIndex: chosen, path: routes[chosen].path, mode,
       departureAt: departure ? departure + ':00+08:00' : null,
+    } : null;
+  }
+
+  function routeStillSelected() {
+    if (!navigating) return true;
+    const now = selectedTrip();
+    if (now?.supported && !now.blocked && now.planToken === trip.planToken
+      && now.routeIndex === trip.routeIndex && now.mode === trip.mode
+      && now.stops.length === trip.stops.length && now.stops.every(({lat, lng}, i) =>
+        lat === trip.stops[i].lat && lng === trip.stops[i].lng)
+      && now.path.length === trip.path.length && now.path.every(([lat, lng], i) =>
+        lat === trip.path[i][0] && lng === trip.path[i][1])) return true;
+    ready = false;
+    buttons();
+    show('導航路線已更新、暫停或結束。請關閉後重新開啟提醒，核對路線再設定。', true);
+    return false;
+  }
+
+  function open(event) {
+    if (busy) return openDialog(dialog.id);
+    navigating = event.currentTarget.id === 'nav-line' || Boolean(window.tripNavigation?.active);
+    const selected = selectedTrip();
+    trip = selected ? {
+      ...selected,
+      departureAt: navigating ? null : selected.departureAt,
+      stops: selected.stops.map(({lat, lng}) => ({lat, lng})),
+      path: selected.path.map(point => [...point]),
     } : null;
     if (handle) {
       $('line-bind').hidden = true;
@@ -154,8 +192,8 @@
   }
 
   create.addEventListener('click', async () => {
-    if (!ready || busy || handle) return;
-    const leadMinutes = Number(lead.value);
+    if (!ready || busy || handle || !routeStillSelected()) return;
+    const leadMinutes = navigating ? 0 : Number(lead.value);
     if (leadMinutes && Date.parse(trip.departureAt) - Date.now() < leadMinutes * 60000 + 30000) {
       configureTiming(false);
       return show('所選的提醒時間已過，請確認新的提前時間後再送出。', true);
@@ -165,9 +203,14 @@
     buttons();
     show('正在建立綁定碼…');
     try {
-      const { stops, planToken, mode, departureAt, routeIndex } = trip;
-      const result = await post('reminders', { stops, planToken, path: routes[routeIndex].path, mode, departureAt, routeIndex, leadMinutes, incidents: incidents.checked });
+      const { stops, planToken, path, mode, departureAt, routeIndex } = trip;
+      const result = await post('reminders', { stops, planToken, path, mode, departureAt, routeIndex, leadMinutes, incidents: incidents.checked });
       const { id, manageToken, expiresAt, code, botId, bindBy } = result;
+      if (!routeStillSelected()) {
+        // Do not expose a code for a superseded route. An unused code also expires on its own.
+        await post('cancel', {id, manageToken}).catch(() => {});
+        return;
+      }
       handle = { id, manageToken, expiresAt, bindBy };
       ticket = { code, botId, bindBy, title: trip.title };
       try { sessionStorage.setItem(key, JSON.stringify(handle)); } catch { /* Tab memory only. */ }
@@ -208,6 +251,7 @@
 
   $('line-open').addEventListener('click', open);
   $('line-manage').addEventListener('click', open);
+  $('nav-line')?.addEventListener('click', open);
   $('line-check').addEventListener('click', () => manage('check'));
   $('line-cancel').addEventListener('click', () => manage('cancel'));
   $('line-schedule').addEventListener('click', () => openDialog('departure'));

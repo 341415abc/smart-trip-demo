@@ -69,7 +69,7 @@ const regionalNav = (() => {
   // One deadline covers all sources. None of the shared fetches may be cancelled
   // on behalf of an individual route, and no late response can change the ranking.
   async function snapshot(driving, signal, timeout) {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw signal.reason || new DOMException('操作已取消', 'AbortError');
     const sources = { traffic: null, rain: null, tools: null };
     let timer, cancel;
     const limit = new Promise((resolve, reject) => {
@@ -109,7 +109,7 @@ const regionalNav = (() => {
     const driving = mode === 'driving';
     const { traffic, rain, tools: module } = await snapshot(driving, signal, timeout);
     const tools = module?.estimateTraffic && module?.rankRoutes ? module : null;
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw signal.reason || new DOMException('操作已取消', 'AbortError');
     const now = Date.now();
     const at = departureAt ? Date.parse(departureAt) : now;
     const current = Math.abs(at - now) <= minute;
@@ -153,7 +153,7 @@ const regionalNav = (() => {
       notes.push('沿途未比對到同向路況，採路網估時。');
     }
 
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw signal.reason || new DOMException('操作已取消', 'AbortError');
     routes.forEach((route, index) => {
       const data = comparisons[index];
       route.regionalDelay = data.trafficDelay;

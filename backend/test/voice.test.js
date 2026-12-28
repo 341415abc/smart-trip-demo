@@ -125,6 +125,43 @@ test('voice falls back to rules on missing configuration, throttling and timeout
   }
 });
 
+test('voice fallback preserves the two named landmarks and mode on a first turn', async t => {
+  const { parse } = harness(t, () => new Response(null, { status: 429 }));
+  for (const [sentence, origin, destination] of [
+    ['從台北車站到士林夜市', '台北車站', '士林夜市'],
+    ['從北車到台北101', '北車', '台北101'],
+    [' 從 北車， 到 台北 １０１。 ', '北車', '台北101'],
+    ['從臺北車站, 到士林夜市.', '臺北車站', '士林夜市'],
+    ['從大安森林公園到龍山寺！', '大安森林公園', '龍山寺'],
+  ]) {
+    const result = await parse(sentence, { mode: 'walking' });
+    assert.equal(result.parser, 'rules');
+    assert.equal(result.fallback, 'rate_limited');
+    assert.equal(result.action, 'navigate');
+    assert.equal(result.mode, 'walking');
+    assert.equal(result.origin, origin);
+    assert.deepEqual(result.places, [destination]);
+  }
+});
+
+test('voice fallback asks for clarification rather than guessing a route or dropping previous stops', async t => {
+  const { parse } = harness(t, null, '');
+  for (const [sentence, context] of [
+    ['明天下午五點從北車到台北101'], ['從北車到士林夜市，晚上六點出發'],
+    ['從北車到台北101再去士林夜市'], ['從北車到台北101到士林夜市'],
+    ['從北車到台北101，呃不，改成士林夜市'], ['從北車到台北101取消'],
+    ['從北車到Z1X'], ['從 Z 1 X 到台北101'], ['從北車到那個地方'],
+    ['從北車到臺北車站'], ['從北車到'], ['從北車到台北101', { focus: 0 }],
+    ['從台北車站到士林夜市', { origin: '西門町', places: ['中正紀念堂', '台北101'] }],
+  ]) {
+    const result = await parse(sentence, context);
+    assert.equal(result.action, 'clarify', sentence);
+    assert.equal(result.origin, '');
+    assert.deepEqual(result.places, []);
+  }
+  assert.equal((await parse('取消導航')).action, 'cancel');
+});
+
 test('voice and text parsing share the daily call limit', async t => {
   const { parse, calls } = harness(t, navigate(['士林夜市']));
   for (let i = 0; i < 30; i++) {

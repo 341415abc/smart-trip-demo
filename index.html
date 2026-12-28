@@ -11,18 +11,18 @@
   <link rel="preconnect" href="https://wmts.nlsc.gov.tw">
   <link rel="preconnect" href="https://tiles.openfreemap.org">
   <link rel="stylesheet" href="./leaflet/leaflet.css">
-  <link rel="stylesheet" href="./style.css?v=line1">
+  <link rel="stylesheet" href="./style.css?v=voice-line2">
   <script defer src="./leaflet/leaflet.js"></script>
   <script defer src="./icons.js?v=nav1"></script>
-  <script defer src="./services.js?v=nav1"></script>
+  <script defer src="./services.js?v=voice-line2"></script>
   <script defer src="./basemap.js"></script>
-  <script defer src="./regional-nav.js"></script>
+  <script defer src="./regional-nav.js?v=voice-line2"></script>
   <script defer src="./overlays.js?v=nav1"></script>
   <script defer src="./guidance.js"></script>
-  <script defer src="./app.js?v=line1"></script>
-  <script defer src="./navigation.js"></script>
-  <script defer src="./voice.js?v=nav1"></script>
-  <script defer src="./line-reminders.js"></script>
+  <script defer src="./app.js?v=voice-line2"></script>
+  <script defer src="./navigation.js?v=voice-line2"></script>
+  <script defer src="./voice.js?v=voice-line2"></script>
+  <script defer src="./line-reminders.js?v=voice-line2"></script>
 </head>
 <body>
   <header class="topbar">
@@ -83,6 +83,7 @@
             <div class="nav-controls">
               <button id="nav-follow"><i data-icon="locate"></i><span>跟隨定位</span></button>
               <button id="nav-details"><i data-icon="layers"></i>沿途資訊</button>
+              <button id="nav-line" type="button" aria-haspopup="dialog" aria-controls="line-dialog" disabled>LINE 提醒</button>
               <button id="nav-end">結束導航</button>
             </div>
             <button class="secondary" id="nav-retry" hidden>重新定位</button>
@@ -187,7 +188,7 @@
       <p id="line-time-hint"></p>
       <button type="button" class="link-btn" id="line-schedule">調整出發時間<i data-icon="right"></i></button>
       <label class="line-toggle"><input id="line-incidents" type="checkbox" checked>突發事件與繞路建議</label>
-      <p>出發前 60 分鐘起，比對原路線上的壅塞、道路事件與天氣警示，至預計抵達後 15 分鐘，最晚到出發後 3 小時。系統不追蹤你目前的位置。</p>
+      <p>現在出發會立即開始檢查，預約行程從出發前 60 分鐘起比對路況和天氣警示，至預計抵達後 15 分鐘，最晚到出發後 3 小時。LINE 提醒只比對訂閱時的路線。</p>
       <p id="line-privacy">建立提醒後，系統加密暫存行程座標及 LINE 收件識別，另保存排程所需資料，到期清除。改行程請取消後重新設定。</p>
       <button id="line-create" class="primary" type="button" disabled>同意並取得綁定碼</button>
     </div>
@@ -218,6 +219,7 @@
       <div id="voice-options" hidden></div>
     </div>
     <button type="button" class="primary" id="voice-confirm" hidden><i data-icon="turn"></i>確認，開始站內導航</button>
+    <button type="button" id="voice-line" aria-haspopup="dialog" aria-controls="line-dialog" hidden><span class="line-label">LINE</span>規劃路線並設定提醒</button>
     <div class="voice-controls">
       <button id="voice-mic" type="button" class="secondary"><i data-icon="mic"></i><span>開始說話</span></button>
       <button id="voice-keyboard" type="button" aria-controls="voice-form" aria-expanded="false">鍵盤輸入</button>
@@ -227,6 +229,7 @@
       <input id="voice-text" maxlength="500" required autocomplete="off" aria-label="輸入導航需求" placeholder="帶我去台北 101" enterkeyhint="send">
       <button type="submit" class="primary">送出</button>
     </form>
+    <a id="voice-external" hidden>改用手機瀏覽器開啟</a>
     <p id="voice-notice">請停妥後操作。瀏覽器可能將語音送往辨識服務，追問後會再聆聽一次。Gemini 限年滿 18 歲使用，會收到本次文字與行程脈絡。請用地標或常用別名。</p>
     <p id="voice-handoff" hidden>智慧出遊會使用定位，依可取得的路況和天氣比較路線。請保持網頁開啟，以現場標誌與管制為準。</p>
   </dialog>

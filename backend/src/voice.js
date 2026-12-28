@@ -76,6 +76,16 @@ export function voiceResult(data, { sentence, context }) {
   return { action: 'navigate', origin, places, mode: data.mode };
 }
 
+// Accept an unambiguous pair of built-in landmarks without guessing where a
+// spoken correction, extra stop, time or private alias ends. Preserve the words.
+const landmarks = [
+  ['台北車站', '北車', '台北火車站'], ['台北101', '101', '台北101大樓'], ['士林夜市'],
+  ['中正紀念堂', '國立中正紀念堂'], ['大安森林公園'], ['艋舺龍山寺', '龍山寺'],
+  ['松山文創園區', '松菸', '松山文創'], ['西門町'], ['淡水老街'], ['板橋車站', '板橋火車站'],
+  ['大稻埕碼頭'], ['國立故宮博物院', '故宮', '故宮博物院'],
+];
+const landmarkId = new Map(landmarks.flatMap(names => names.map(name => [name, names[0]])));
+
 // Degrade to explicit commands only. A conversational edit must not silently lose stops.
 export function voiceRules({ sentence, context }) {
   const text = sentence.replace(/[。!！?？]+$/u, '').trim();
@@ -84,8 +94,17 @@ export function voiceRules({ sentence, context }) {
   if (/^(?:改成|改用|用)?(?:步行|走路|開車)$/u.test(text) && context.places.length) {
     return { action: 'navigate', origin: context.origin, places: context.places, mode: text.endsWith('開車') ? 'driving' : 'walking' };
   }
+  if (text.includes('從')) {
+    if (context.origin || context.places.length || context.focus !== undefined) return empty(mode);
+    const pair = text.replace(/\s+/gu, '').match(/^從([^到,、.。]{1,80})[,、]?到[,、]?([^到,、.。]{1,80})[,.。、]*$/u);
+    if (!pair) return empty(mode);
+    const [, origin, destination] = pair;
+    const from = landmarkId.get(compact(origin)), to = landmarkId.get(compact(destination));
+    if (!from || !to || from === to) return empty(mode);
+    return { action: 'navigate', origin, places: [destination], mode };
+  }
   const place = text.replace(/^(?:麻煩|請)?(?:幫我|我要|我想|我選|帶我)?(?:導航至|導航到|導航去|導航|前往|去|到|回)?\s*/u, '');
-  if (!place || place.length > 80 || /[,、。!?？或]|改|不|再|從|然後|順便|先去|取消|那個|這裡|最後/u.test(place)) return empty(mode);
+  if (!place || place.length > 80 || /[,、。!?？或]|改|不|再|然後|順便|先去|取消|那個|這裡|最後/u.test(place)) return empty(mode);
   if (context.places.length) {
     if (context.focus === undefined) return empty(mode);
     const places = [...context.places];

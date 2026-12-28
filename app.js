@@ -47,6 +47,7 @@ let routeController;
 let activeField;
 let nextId = 0;
 let departure = '';
+let returnToLine = false;
 let routes = [];
 let chosen = 0;
 let backendPlan;
@@ -79,6 +80,7 @@ function placeCopy(name, description) {
 }
 
 function openDialog(id) {
+  if (id === 'departure') returnToLine = $('line-dialog').open;
   document.querySelector('dialog[open]')?.close();
   if (id === 'history') showRecent();
   if (id === 'departure') {
@@ -830,7 +832,7 @@ function drawTrip() {
   showHighlights();
 }
 
-function locate(field) {
+function locate(field, onSelected) {
   const request = ++gpsRequest;
   const status = field?.status || $('live-map-status');
   if (!navigator.geolocation) { setStatus(status, '無法取得定位，請在地圖選點。', true); return; }
@@ -842,7 +844,10 @@ function locate(field) {
     gpsMarker?.remove();
     gpsMarker = L.marker(place, {icon: L.divIcon({className: 'gps-dot', iconSize: [18,18]}), title: place.name})
       .addTo(map).on('click', () => pickOnMap(place));
-    if (field) choosePlace(field, place);
+    if (field) {
+      choosePlace(field, place);
+      onSelected?.();
+    }
     else viewCenter(place, 16);
   }, () => {
     if (request === gpsRequest) setStatus(status, '定位未成功。可允許瀏覽器使用位置，或直接點擊地圖。', true);
@@ -1031,11 +1036,11 @@ async function requestTrip(points, travel, departureAt, signal, navigation = fal
   try {
     const plan = await backendApi.post('plan', {
       stops: points.map(({name, lat, lng, localAlias}, i) => ({name: localAlias ? '地點 ' + (i + 1) : name, lat, lng})),
-      mode: travel, departureAt, navigation,
+      mode: travel, departureAt, navigation, ...(navigation ? { includeLineTicket: true } : {}),
     }, signal);
     result = { routes: plan.routes, plan, index: plan.recommendedIndex ?? 0, scope };
   } catch (error) {
-    signal.throwIfAborted();
+    checkTripSignal(signal);
     if (error.code === 'outside_taipei') {
       scope = '跨區比對國道、省道、臺北市路況和現行豪雨特報。新北市區道路車速、跨區封路、淹水與颱風分析未涵蓋。';
     } else if (!navigation && (['TypeError','TimeoutError'].includes(error.name)
@@ -1047,7 +1052,7 @@ async function requestTrip(points, travel, departureAt, signal, navigation = fal
     result = { routes: alternatives, snapshot, degraded: error.code !== 'outside_taipei', index: snapshot?.recommendedIndex ?? 0,
       scope: [scope, snapshot?.summary].filter(Boolean).join(' ') };
   }
-  signal.throwIfAborted();
+  checkTripSignal(signal);
   if (!result.routes?.length) throw new Error('找不到可通行路線，請改用附近出入口或調整交通方式。');
   return result;
 }
@@ -1106,6 +1111,7 @@ async function planLiveTrip(event, fromReminder = false) {
     if (fromReminder) setStatus($('line-restored'), '已從 LINE 載入停靠點，依現在出發重新規劃。請核對地圖後再開始導航。');
     else remember(points);
     showResults();
+    return true;
   } catch (error) {
     if (!controller.signal.aborted) {
       setStatus(formStatus, error.message || '規劃失敗，請再試一次。', true);
@@ -1117,6 +1123,10 @@ async function planLiveTrip(event, fromReminder = false) {
       setBusy(false);
     }
   }
+}
+
+async function planForLine() {
+  if (await planLiveTrip() && !document.querySelector('dialog[open]')) $('line-open').click();
 }
 
 function showResults() {
@@ -1192,7 +1202,8 @@ function initialize() {
     const recalculate = Boolean(routes.length);
     $('departure').close();
     setDeparture(value);
-    if (recalculate) $('live-trip-form').requestSubmit();
+    if (recalculate && returnToLine) planForLine();
+    else if (recalculate) $('live-trip-form').requestSubmit();
   }
   $('saved-place-save').addEventListener('click', savePlace);
   $('saved-place-cancel').addEventListener('click', () => {

@@ -1,26 +1,43 @@
 'use strict';
+function checkTripSignal(signal) {
+  if (signal?.aborted) throw signal.reason || new DOMException('操作已取消', 'AbortError');
+}
+
 const backendApi = (() => {
   const configured = document.querySelector('meta[name="smart-trip-api"]').content.trim();
   const origin = configured === 'same-origin' ? location.origin : configured.replace(/\/$/, '');
-  async function post(path, body, signal) {
-    const response = await fetch(origin + '/api/v1/' + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
-    });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data) {
-      const error = new Error(data?.error?.message || '目前無法使用臺北市後端服務。');
-      error.code = data?.error?.code;
-      error.fallback = data?.error?.fallback;
+  // Older mobile browsers implement AbortController but not AbortSignal.any().
+  async function json(path, options, signal, ms) {
+    checkTripSignal(signal);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timeout = setTimeout(cancel, ms);
+    try {
+      const response = await fetch(origin + '/api/v1/' + path, { ...options, signal: controller.signal });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        const error = new Error(data?.error?.message || '目前無法使用臺北市後端服務。');
+        error.code = data?.error?.code;
+        error.fallback = data?.error?.fallback;
+        throw error;
+      }
+      return data;
+    } catch (error) {
+      checkTripSignal(signal);
+      if (controller.signal.aborted) throw new DOMException('請求逾時', 'TimeoutError');
       throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', cancel);
     }
-    return data;
   }
-  async function get(resource) {
-    const response = await fetch(origin + '/api/v1/' + resource, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error('目前無法更新沿途資訊。');
-    return response.json();
+  function post(path, body, signal) {
+    return json(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }, signal, 25000);
   }
+  const get = resource => json(resource, {}, null, 15000);
   return { enabled: Boolean(origin), post, get };
 })();
 const liveServices = (() => {
@@ -44,10 +61,10 @@ const liveServices = (() => {
   }
 
   async function requestJSON(url, service, signal) {
-    signal?.throwIfAborted();
+    checkTripSignal(signal);
     while (service.nextRequest > performance.now()) {
       await wait(service.nextRequest - performance.now(), signal);
-      signal?.throwIfAborted();
+      checkTripSignal(signal);
     }
     // Both FOSSGIS transportation profiles share the same request rate.
     service.nextRequest = performance.now() + 1050;
@@ -104,7 +121,7 @@ const liveServices = (() => {
 
   async function search(query, signal) {
     const text = query.trim().normalize('NFKC').replace(/\s+/g, ' ');
-    signal?.throwIfAborted();
+    checkTripSignal(signal);
     if (!text) return [];
     const key = text.toLocaleLowerCase();
     const cache = searchService.cache;
@@ -157,7 +174,7 @@ const liveServices = (() => {
   }
 
   async function route(points, mode, signal) {
-    signal?.throwIfAborted();
+    checkTripSignal(signal);
     if (points.length < 2) throw new Error('請至少選擇出發地和目的地。');
     if (mode !== 'driving' && mode !== 'walking') throw new Error('請選擇開車或步行。');
     if (points.some(point => !isCoordinatePair([point?.lng, point?.lat]))) {
@@ -179,7 +196,7 @@ const liveServices = (() => {
       requestJSON(url, routeService, signal),
       import('./route-steps.js').catch(() => null),
     ]);
-    signal?.throwIfAborted();
+    checkTripSignal(signal);
     if (data?.code === 'NoRoute') return setCache(cache, key, []);
     if (data?.code === 'NoSegment') {
       const unmatched = new Set();

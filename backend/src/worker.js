@@ -122,7 +122,7 @@ export function createWorker({ fetcher = fetch, clock = () => new Date(), feedLo
       checkedAt: now.toISOString(), sources: feedMetadata({ ...feeds, cameras }),
     };
     result.storage = body.navigation === true ? 'skipped' : await persist(env.DB, result, now);
-    if (body.navigation !== true && configured(env)) {
+    if ((body.navigation !== true || body.includeLineTicket === true) && configured(env)) {
       try { result.lineToken = await planTicket(result, env, Boolean(body.departureAt)); }
       catch { /* A reminder configuration issue must not prevent routing. */ }
     }
